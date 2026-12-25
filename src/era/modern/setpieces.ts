@@ -147,6 +147,41 @@ export const SET_PIECES: SetPiece[] = [
         { id: 'home', kind: 'land', label: 'Full-stop landing', optional: true }
       ]
     }
+  },
+  {
+    id: 'heritage-flight',
+    title: 'Heritage Flight',
+    tagline: 'The museum piece — the founder\'s own type, flown over the 2026 base.',
+    theater: 'desert',
+    conditions: { time: 'day', weather: 'clear' },
+    zone: { x: 0, z: -200 },
+    requiresUnlock: 'museum-piece',
+    heritageMount: true,
+    briefing:
+      `{date}. Open day at the base, and the family's restored scout is on the programme. It weighs less ` +
+      `than a Viper's fuel load and has no brakes, no radio, no flaps and no sense of humour. Take off from ` +
+      `the grass beside the runway, fly the four gates of the display line low enough for the crowd to see ` +
+      `the rigging, and put it back down in one piece — a pair of the squadron's jets will go over the top ` +
+      `while you do. Everything you have learned about energy at five hundred knots is true here too. It ` +
+      `just happens at ninety, and there is a rotary engine arguing with you about it.`,
+    script: {
+      rules: { wingmen: false, training: true },
+      ground: [],
+      air: [
+        {
+          group: 'flypast', aircraft: 'f16', side: 0, count: 2,
+          at: { x: -7000, z: -900 }, aglM: 320, headingRad: Math.PI / 2, spacingM: 60,
+          behavior: { kind: 'route', route: [{ x: 7000, z: -900 }, { x: 7000, z: 2500 }, { x: -7000, z: 2500 }, { x: -7000, z: -900 }, { x: 7000, z: -900 }] }
+        }
+      ],
+      objectives: [
+        {
+          id: 'display', kind: 'gates', label: 'Fly the display line', radiusM: 220, maxAglM: 160,
+          gates: [{ x: 0, z: -1500 }, { x: 1300, z: -900 }, { x: 1300, z: 500 }, { x: 300, z: 1300 }]
+        },
+        { id: 'down', kind: 'land', label: 'Land it in one piece' }
+      ]
+    }
   }
 ];
 

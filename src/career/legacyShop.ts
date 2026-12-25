@@ -6,7 +6,7 @@
  * deeper countermeasure bins, extra rails, a friendly armorer. Purchases
  * live in Dynasty.unlocks and apply to every future sortie, both eras.
  */
-import { saveDynasty, dynastyLegacy, type Dynasty } from './dynasty';
+import { saveDynasty, dynastyLegacy, type Dynasty, type PilotRecord } from './dynasty';
 
 export interface LegacyUnlock {
   id: string;
@@ -15,6 +15,8 @@ export interface LegacyUnlock {
   cost: number;
   /** Which era benefits (cosmetic label — perks no-op where irrelevant). */
   era: 'both' | 'modern' | 'wwi';
+  /** Heritage unlocks only make sense once the line has a Great War founder. */
+  needsFounder?: boolean;
 }
 
 export const LEGACY_UNLOCKS: LegacyUnlock[] = [
@@ -83,13 +85,77 @@ export const LEGACY_UNLOCKS: LegacyUnlock[] = [
   }
 ];
 
+/**
+ * Squadron heritage — what the Great War founder hands down to the modern
+ * squadron. Bought from the same shared pool as the perks above, but these
+ * are about who the family is, not how hard its aircraft hit.
+ */
+export const HERITAGE_UNLOCKS: LegacyUnlock[] = [
+  {
+    id: 'callsign',
+    name: 'The Family Callsign',
+    desc: 'The squadron hangs the founder\'s name on you. Controllers and wingmen use it on the radio, and it goes on the pilot card.',
+    cost: 15,
+    era: 'modern',
+    needsFounder: true
+  },
+  {
+    id: 'nose-art',
+    name: 'Founder\'s Nose Art',
+    desc: 'The family emblem — shield, initial, and one tally mark for every five of the founder\'s victories — painted under the cockpit of every mount, both wars.',
+    cost: 25,
+    era: 'both',
+    needsFounder: true
+  },
+  {
+    id: 'museum-piece',
+    name: 'The Museum Piece',
+    desc: 'The founder\'s own type, restored to flying condition and kept in a hangar at the 2026 base. Opens the Heritage Flight set piece: a hundred-knot scout in a five-hundred-knot world.',
+    cost: 60,
+    era: 'modern',
+    needsFounder: true
+  }
+];
+
+/** Everything the shop sells, perks first. */
+export const ALL_UNLOCKS: LegacyUnlock[] = [...LEGACY_UNLOCKS, ...HERITAGE_UNLOCKS];
+
 export function hasUnlock(d: Dynasty | null, id: string): boolean {
   return !!d?.unlocks.includes(id);
 }
 
+/** The line's Great War founder: its earliest 1917 pilot, living or dead. */
+export function founderOf(d: Dynasty | null): PilotRecord | null {
+  if (!d) return null;
+  const wwi = d.pilots.filter(p => p.era === 'wwi');
+  if (!wwi.length) return null;
+  return wwi.reduce((a, b) => (b.generation < a.generation ? b : a));
+}
+
+/** Why an unlock cannot be bought right now, or null if it can. */
+export function unlockBlocked(d: Dynasty, u: LegacyUnlock): string | null {
+  if (d.unlocks.includes(u.id)) return 'Already owned.';
+  if (u.needsFounder && !founderOf(d)) return 'Needs a Great War founder — fly the 1917 career first.';
+  if (availableLegacy(d) < u.cost) return `Needs ${u.cost - availableLegacy(d)} more legacy.`;
+  return null;
+}
+
+/** The callsign the modern squadron uses once the family has claimed it. */
+export function familyCallsign(d: Dynasty | null): string | null {
+  if (!hasUnlock(d, 'callsign')) return null;
+  const f = founderOf(d);
+  return f ? f.firstName.toUpperCase() : null;
+}
+
+/** Tally marks on the nose art: one per five founder victories, at least one. */
+export function noseArtTallies(d: Dynasty | null): number {
+  const f = founderOf(d);
+  return f ? Math.max(1, Math.min(8, Math.floor(f.victories / 5))) : 0;
+}
+
 /** Legacy already spent on purchased unlocks. */
 export function spentLegacy(d: Dynasty): number {
-  return LEGACY_UNLOCKS.filter(u => d.unlocks.includes(u.id)).reduce((s, u) => s + u.cost, 0);
+  return ALL_UNLOCKS.filter(u => d.unlocks.includes(u.id)).reduce((s, u) => s + u.cost, 0);
 }
 
 /** Legacy available to spend right now. */
@@ -99,8 +165,8 @@ export function availableLegacy(d: Dynasty): number {
 
 /** Attempt a purchase; persists and returns true on success. */
 export function buyUnlock(d: Dynasty, id: string): boolean {
-  const u = LEGACY_UNLOCKS.find(x => x.id === id);
-  if (!u || d.unlocks.includes(id) || availableLegacy(d) < u.cost) return false;
+  const u = ALL_UNLOCKS.find(x => x.id === id);
+  if (!u || unlockBlocked(d, u)) return false;
   d.unlocks.push(id);
   saveDynasty(d);
   return true;

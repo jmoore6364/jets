@@ -33,7 +33,8 @@ import { getHandling } from './handling';
 import { getSkirmishOptions } from './skirmish';
 import { difficultyParams } from './difficulty';
 import { loadDynasty } from '../career/dynasty';
-import { dynastyPerks, type DynastyPerks } from '../career/legacyShop';
+import { dynastyPerks, hasUnlock, familyCallsign, founderOf, noseArtTallies, type DynastyPerks } from '../career/legacyShop';
+import { drawEmblem, emblemColors } from '../ui/archiveCards';
 import type { Mission } from './mission';
 import {
   ObjectiveTracker, type MissionScript, type AirSpawn, type ObjectiveWorld, type ObjectiveReport, type GroundKind
@@ -197,6 +198,8 @@ export class FlightSession {
   private aiMissileCooldown = new Map<Combatant, number>();
   private aiFlareCooldown = new Map<Combatant, number>();
   private missionState: 'none' | 'running' | 'complete' | 'failed' = 'none';
+  /** Heritage: the founder's name as the player's radio callsign (modern era). */
+  private callsign: string | null = null;
 
   // Set-piece (scripted) missions
   private script: MissionScript | null = null;
@@ -263,12 +266,17 @@ export class FlightSession {
     this.buildAirfield(spec.era);
 
     this.player = this.addCombatant(spec, 0, getHandling() === 'arcade');
-    this.perks = dynastyPerks(loadDynasty());
+    const dynasty = loadDynasty();
+    this.perks = dynastyPerks(dynasty);
     this.player.applyPerks(this.perks);
+    this.callsign = familyCallsign(dynasty);
+    if (hasUnlock(dynasty, 'nose-art') && founderOf(dynasty)) {
+      this.paintNoseArt(dynasty!.surname, noseArtTallies(dynasty), founderOf(dynasty)!.side);
+    }
     const airStart = mission?.script?.rules.airStart;
     if (mission && airStart) {
       // Some set pieces begin at the merge, not on the ramp.
-      this.player.respawn(0, this.env.terrainHeight(0, 0) + airStart.aglM, 0, airStart.speedMs, airStart.headingRad);
+      this.player.respawn(0, this.env.terrainHeight(0, 0) + airStart.aglM, 0, airStart.speedMs, -airStart.headingRad);
     } else if (mission) {
       // A career sortie starts where sorties start: on the strip or the deck.
       this.startGroundRoll();
@@ -483,7 +491,8 @@ export class FlightSession {
       const off = (i - (a.count - 1) / 2) * (a.spacingM ?? 300);
       const x = a.at.x + right.x * off, z = a.at.z + right.z * off;
       const c = this.addCombatant(spec, a.side);
-      c.respawn(x, this.env.terrainHeight(x, z) + a.aglM + i * 60, z, spec.cruiseSpeedMs, a.headingRad);
+      // Scripts give compass headings (clockwise from north); spawn() takes a yaw about +Y.
+      c.respawn(x, this.env.terrainHeight(x, z) + a.aglM + i * 60, z, spec.cruiseSpeedMs, -a.headingRad);
       const skill = a.skill ?? difficultyParams().skill + Math.random() * 0.1;
       const b = a.behavior;
       if (b.kind === 'strike') {
@@ -502,6 +511,26 @@ export class FlightSession {
       if (a.paint === 'aggressor') this.paintAggressor(c);
       this.resetTrail(c);
       list.push(c);
+    }
+  }
+
+  /** Heritage: the family emblem under the cockpit, both sides. */
+  private paintNoseArt(surname: string, tallies: number, founderSide: string): void {
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 128;
+    drawEmblem(canvas, surname, tallies, emblemColors(founderSide));
+    const tex = new THREE.CanvasTexture(canvas);
+    const modern = this.player.spec.era === 'modern';
+    const size = modern ? 0.95 : 0.62;
+    for (const side of [-1, 1]) {
+      const decal = new THREE.Mesh(
+        new THREE.PlaneGeometry(size, size),
+        new THREE.MeshBasicMaterial({ map: tex, transparent: true })
+      );
+      decal.position.set(side * (modern ? 0.66 : 0.49), modern ? 0.12 : 0.05, modern ? -2.7 : -1.5);
+      decal.rotation.y = side * Math.PI / 2;
+      decal.name = 'noseArt';
+      this.player.mesh.add(decal);
     }
   }
 
@@ -588,7 +617,15 @@ export class FlightSession {
     }
 
     if (this.missionState !== 'running') return;
-    if (this.playerDown !== 'flying' || this.trainingDefeat) {
+    if (tracker.state === 'complete' && !this.trainingDefeat) {
+      this.missionState = 'complete';
+      this.completeAnnounced = true;
+      this.hud.clearCrash();
+      this.hud.showCrash(this.playerDown === 'landed'
+        ? '✔ MISSION COMPLETE — press Esc'
+        : '✔ MISSION COMPLETE — land for the bonus, or press Esc');
+      this.audio?.sting('victory');
+    } else if (this.playerDown !== 'flying' || this.trainingDefeat) {
       this.missionState = 'failed';
     } else if (tracker.state === 'failed') {
       this.missionState = 'failed';
@@ -597,11 +634,6 @@ export class FlightSession {
         ? 'KNOCK IT OFF — HARD DECK'
         : `FAILED: ${(broke?.label ?? 'objective').toUpperCase()}`;
       this.hud.showCrash(`✘ ${why} — press Esc`);
-    } else if (tracker.state === 'complete') {
-      this.missionState = 'complete';
-      this.completeAnnounced = true;
-      this.hud.showCrash('✔ MISSION COMPLETE — land for the bonus, or press Esc');
-      this.audio?.sting('victory');
     }
   }
 
@@ -2200,7 +2232,8 @@ export class FlightSession {
     const inbound = !!this.missileSystem?.inboundFor(this.player.id);
     if (inbound && !this.prevInbound) {
       const who = this.wingman?.alive ? this.mission?.wingman?.name : null;
-      this.radio(who ? `${who}: BREAK — missile inbound!` : 'RWR: MISSILE — defend!');
+      const you = this.callsign ? `${this.callsign}, ` : '';
+      this.radio(who ? `${who}: ${you}BREAK — missile inbound!` : 'RWR: MISSILE — defend!');
     }
     this.prevInbound = inbound;
 
@@ -2218,7 +2251,7 @@ export class FlightSession {
           const high = nearest.model.position.y > p.y + 150 ? ', above you' : nearest.model.position.y < p.y - 150 ? ', below' : '';
           this.radio(`Flight: enemy machines about, ${this.clockOf(nearest)}${high}.`);
         } else {
-          this.radio(`OVERLORD: bandits bearing ${brg}, ${(distKm * 0.539957).toFixed(0)} miles.`);
+          this.radio(`OVERLORD: ${this.callsign ? `${this.callsign}, ` : ''}bandits bearing ${brg}, ${(distKm * 0.539957).toFixed(0)} miles.`);
         }
       }
     }

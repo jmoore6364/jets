@@ -5,7 +5,9 @@
  */
 import type { Era } from '../engine/flight/aircraft';
 import type { Side, PilotRecord, Dynasty } from '../career/dynasty';
-import { formatDate, wwiFounderAce } from '../career/dynasty';
+import { formatDate, wwiFounderAce, rankOf } from '../career/dynasty';
+import { founderOf } from '../career/legacyShop';
+import { sortieSeed, type FounderSortie } from '../career/archive';
 import { pickWingman, warStatusLine, type Campaign } from '../career/campaign';
 import { randomConditions, type Theater, type Conditions } from '../world/terrain';
 import type { MissionScript } from './objectives';
@@ -42,6 +44,13 @@ export interface Mission {
   script?: MissionScript;
   /** Which set piece this is, for first-completion bookkeeping. */
   setPieceId?: string;
+  /** Fly this aircraft (by id) instead of the pilot's chosen mount. */
+  mountId?: string;
+  /**
+   * A founder's sortie re-flown from the family archive. It already
+   * happened: nothing flown here touches the record.
+   */
+  replay?: { pilotName: string; dateISO: string; kills: number; legend: boolean };
 }
 
 const WWI_SECTORS = {
@@ -291,6 +300,7 @@ export function buildSetPiece(
     enemyCount: 0,
     script: sp.script,
     setPieceId: sp.id,
+    mountId: sp.heritageMount ? heritageMountId(dynasty) : undefined,
     heritage: ace && dynasty ? { name: `${ace.firstName} ${dynasty.surname}`, victories: ace.victories } : undefined
   };
   if (campaign && sp.script.rules.wingmen !== false) {
@@ -301,6 +311,65 @@ export function buildSetPiece(
       const w2 = others[Math.floor(Math.random() * others.length)];
       m.wingman2 = { name: w2.name, skill: w2.skill, kills: w2.kills };
     }
+  }
+  return m;
+}
+
+/** The founder's own type: the aircraft the museum piece and the archive replays use. */
+export function heritageMountId(d: Dynasty | null): string {
+  return founderOf(d)?.side === 'central' ? 'fokker-dr1' : 'sopwith-camel';
+}
+
+const REPLAY_TASK: Record<FounderSortie['type'], string> = {
+  patrol: 'Sweep the sector and clear it of enemy scouts.',
+  balloon: 'Burn the observation balloon at the marked position.',
+  escort: 'Stay with the two-seater until its camera run is done.',
+  intercept: 'Bring the bombers down before they reach the aerodrome.',
+  strafe: 'Silence the machine-gun line along the trench.'
+};
+
+/**
+ * A founder's sortie, rebuilt from the family archive as a flyable Mission.
+ * Everything random about it comes from the sortie's own seed, so the same
+ * page of the logbook is the same flight every time it is opened.
+ */
+export function buildReplayMission(d: Dynasty, founder: PilotRecord, sortie: FounderSortie): Mission {
+  const seed = sortieSeed(sortie);
+  const bearing = seed * Math.PI * 2;
+  const dist = 2800 + ((seed * 7919) % 1) * 1800;
+  const zone = { x: Math.sin(bearing) * dist, z: -Math.cos(bearing) * dist };
+  const name = `${founder.firstName} ${d.surname}`;
+  const record = sortie.legend
+    ? `There is no page for this one in the logbook — only the story as the family tells it.`
+    : `The logbook says: ${sortie.kills} ${sortie.kills === 1 ? 'victory' : 'victories'}, ` +
+      `${sortie.outcome === 'complete' ? 'objective achieved' : 'objective not achieved'}` +
+      `${sortie.note ? ` — ${sortie.note}` : ''}.`;
+  const m: Mission = {
+    era: 'wwi',
+    type: sortie.type,
+    title: sortie.title,
+    side: founder.side,
+    theater: seed < 0.7 ? 'flanders' : 'coast',
+    conditions: {
+      time: /dawn/i.test(sortie.title) ? 'dawn' : seed < 0.5 ? 'day' : 'dusk',
+      weather: seed < 0.4 ? 'clear' : 'scattered'
+    },
+    zone,
+    enemyCount: sortie.enemyCount,
+    mountId: heritageMountId(d),
+    replay: { pilotName: name, dateISO: sortie.dateISO, kills: sortie.kills, legend: sortie.legend },
+    briefing:
+      `From the family archive. ${formatDate(sortie.dateISO)} — ${rankOf(founder)} ${name}, ${founder.squadron}. ` +
+      `${record} ${REPLAY_TASK[sortie.type]} The machine is the one he flew; the sky is the one he flew it in. ` +
+      `Nothing you do here changes what happened.`
+  };
+  if (sortie.type === 'balloon') m.balloonAltM = 500 + seed * 200;
+  if (sortie.type === 'escort') {
+    m.route = [
+      { x: zone.x * 0.25, z: zone.z * 0.25 },
+      { x: zone.x * 0.55 + 600, z: zone.z * 0.55 },
+      zone
+    ];
   }
   return m;
 }

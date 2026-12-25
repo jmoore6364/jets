@@ -291,6 +291,7 @@ export interface AirSpawn {
   at: { x: number; z: number };
   /** Height above the terrain at the spawn point. */
   aglM: number;
+  /** Compass heading, radians clockwise from north (north is -Z, east is +X). */
   headingRad: number;
   /** Lateral spacing between aircraft of the group. */
   spacingM?: number;

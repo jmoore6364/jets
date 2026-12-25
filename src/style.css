@@ -381,3 +381,32 @@ body.touch .rotate-hint { display: none; }
 .obj-failed { color: #e8a08a; }
 .obj-pending { color: #a89a78; }
 .shop-buy { display: flex; align-items: center; gap: 0.6rem; }
+
+/* Legacy shop sections + family archive */
+.shop-section { color: #c9b98f; font-size: 0.8rem; letter-spacing: 0.22em; margin: 1.2rem 0 0.5rem; font-weight: normal; }
+.shop-blocked { color: #d9a08a; }
+.archive-head { display: flex; align-items: center; gap: 1rem; justify-content: center; }
+.archive-emblem { width: 72px; height: 72px; flex: none; }
+.archive-list { display: flex; flex-direction: column; gap: 0.5rem; width: min(680px, 92vw); margin: 0 auto; }
+.archive-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 0.9rem; width: min(680px, 92vw); margin: 0 auto; }
+.archive-card { border: 1px solid rgba(232,182,74,0.25); background: rgba(20,16,10,0.55); padding: 0.7rem 0.9rem; text-align: left; }
+.archive-card.locked { border-style: dashed; opacity: 0.7; }
+.archive-title, .archive-title-btn { color: #f0e2c4; font-family: Georgia, serif; font-size: 1rem; }
+.archive-title small, .archive-title-btn small { display: block; color: #a89a78; font-size: 0.75rem; margin-top: 0.15rem; letter-spacing: 0.04em; }
+.archive-title-btn { background: none; border: none; padding: 0; width: 100%; text-align: left; cursor: pointer; }
+.archive-title-btn:hover { color: #ffd98a; }
+.archive-sealed { color: #a89a78; font-size: 0.8rem; margin-top: 0.3rem; font-style: italic; }
+.letter-body {
+  margin-top: 0.7rem; padding: 1rem 1.2rem; background: #e9dcc0; color: #2b2118;
+  font-family: Georgia, 'Times New Roman', serif; font-size: 0.95rem; line-height: 1.55;
+  box-shadow: 0 2px 10px rgba(0,0,0,0.5); transform: rotate(-0.3deg);
+}
+.letter-body p { margin: 0 0 0.8rem; }
+.letter-body p:last-child { margin-bottom: 0; }
+.photo-print { display: block; width: 100%; height: auto; border: 7px solid #efe6d0; box-shadow: 0 2px 10px rgba(0,0,0,0.55); box-sizing: border-box; }
+.archive-card.photo:nth-child(odd) .photo-print { transform: rotate(-0.8deg); }
+.archive-card.photo:nth-child(even) .photo-print { transform: rotate(0.6deg); }
+.photo-blank { aspect-ratio: 3 / 2; background: repeating-linear-gradient(45deg, rgba(232,182,74,0.06) 0 8px, transparent 8px 16px); border: 1px dashed rgba(232,182,74,0.25); }
+.photo-caption { color: #b8ad8c; font-size: 0.82rem; margin-top: 0.4rem; line-height: 1.4; }
+.archive-card.photo .archive-title { margin-top: 0.6rem; }
+.archive-card.sortie .shop-buy { margin-top: 0.6rem; }
