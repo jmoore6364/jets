@@ -2137,8 +2137,10 @@ export class FlightSession {
         position: c.model.position,
         forward: new THREE.Vector3(0, 0, -1).applyQuaternion(c.model.quaternion),
         gimbalRad: radar.gimbalRad,
-        searchRangeM: radar.searchRangeM * this.signatureOf(me),
-        lockedOnMe: this.aiRadarLock(c) === me,
+        // The RWR hears a radar whether or not that radar can see us; a lock
+        // only matters (and only sounds) while he has a radar missile to send.
+        searchRangeM: radar.searchRangeM,
+        lockedOnMe: (c.bvrMissiles > 0 || guiding(c.id)) && this.aiRadarLock(c) === me,
         guidingAtMe: guiding(c.id)
       });
     }
@@ -2147,7 +2149,7 @@ export class FlightSession {
       emitters.push({
         id: site.id, symbol: RADARS.sa8.rwrSymbol, kind: 'ground',
         position: site.pos, forward: null, gimbalRad: Math.PI,
-        searchRangeM: RADARS.sa8.searchRangeM * this.signatureOf(me),
+        searchRangeM: RADARS.sa8.searchRangeM,
         lockedOnMe: this.samTracks(site, me),
         guidingAtMe: guiding(site.id)
       });

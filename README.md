@@ -16,7 +16,7 @@ different numbers.
 ```bash
 npm install
 npm run dev      # open the printed localhost URL
-npm test         # flight-model physics tests
+npm test         # physics, combat, sensors, missions and career tests
 npm run build    # production build in dist/
 ```
 
@@ -28,9 +28,9 @@ npm run build    # production build in dist/
 | `A` / `D` | Roll left / right |
 | `Q` / `E` | Rudder left / right |
 | `Space` / left click | **Fire** selected weapon |
-| `F` | Cycle weapon (gun / AIM-9) |
+| `F` | Cycle weapon (gun / heat seeker / radar missile / bombs) |
 | `T` | Lock target |
-| `X` | Drop flare |
+| `X` | Countermeasures (one flare and one chaff bundle) |
 | `Shift` / `Ctrl` | Throttle up / down |
 | `1`–`9`, `0` | Direct throttle 10–100% |
 | `Tab` | Afterburner (jets) |
@@ -53,7 +53,7 @@ Both eras fly first-person by default: the F-16 gets a full glass HUD
 scale), the WWI birds get a painted cockpit — brass gauges, compass card,
 slip ball, twin gun breeches, and a ring-and-bead gunsight.
 
-## What flies today (Milestones 0–2)
+## What flies today (Milestones 0–4)
 
 **Careers in both eras, one dynasty** — the same family line spans the
 century. Fly the WWI career and the modern career side by side: victories
@@ -85,6 +85,33 @@ Saved in your browser between sessions.
   The AI flies the *same flight model* through the same control inputs —
   lead pursuit, break turns when threatened, terrain avoidance.
 
+**Radar missiles, chaff and the RWR (M3.5)** — press `F` to the radar
+missile and the lock reaches out to 15 km (24 with the Tomcat's Phoenix).
+The HUD tells you what your missile is doing: `DATALINK` while your radar
+is feeding it, `PITBULL` once its own seeker is awake, `NO LINK` if you
+dropped the lock early. The Flanker's R-27R and the SA-8 are semi-active:
+the shooter has to keep its radar on you all the way, so beam it, break its
+lock or kill it and the missile goes stupid. Chaff works best from the
+beam. The RWR scope (bottom left, beside the radar) shows every radar
+painting you by bearing and type — `29` Fulcrum, `27` Flanker, `8` SA-8,
+`B` Backfire, `M` an active missile — bare for search, a diamond for lock,
+a flashing circle for launch, each with its own tone.
+
+**Set pieces (M3.5)** — modern career → **SET PIECES**. Three hand-authored
+sorties with their own objectives, bonus objectives and debrief sheet:
+*The Low Road* (six gates down a wadi under the SAM radar floor, one bunker
+at the end), *Alert Five* (off the catapult in forty seconds, two bombers
+inbound for the ship) and *Knock It Off* (guns-only training duel against
+an aggressor, 5,000 ft hard deck, nobody dies).
+
+**Legacy shop and family archive (M4)** — career → **LEGACY** spends the
+shared family pool on perks, aircraft and squadron heritage (the founder's
+name as your callsign, nose art, and a restored founder's scout you can fly
+at the 2026 base). Career → **ARCHIVE** is the founder's trunk: letters,
+photographs and logbook pages that open as the family flies the *modern*
+career, including three of the founder's sorties you can re-fly in the
+founder's own aircraft.
+
 See [docs/DESIGN.md](docs/DESIGN.md) for the full vision and roadmap.
 
 ## Layout
@@ -92,12 +119,15 @@ See [docs/DESIGN.md](docs/DESIGN.md) for the full vision and roadmap.
 ```
 src/
   engine/flight/   shared 6-DOF flight model + AircraftSpec data contract
+  engine/combat/   guns, missiles (IR / semi-active / active radar), decoys, bombs, flak
+  engine/sensors/  radar geometry and RWR classification
+  engine/ai/       AI pilots (same flight model, same controls)
   engine/input.ts  smoothed keyboard controls
   era/wwi/         WWI aircraft data
-  era/modern/      modern aircraft data
+  era/modern/      modern aircraft, radar sets, set-piece missions
   world/           procedural terrain (era palettes), placeholder aircraft meshes
-  game/            flight session: physics loop, cameras, crash/respawn
-  ui/              menu + era-specific HUDs
-  career/          dynasty data model (meta-narrative spine, WIP)
-tests/             physics sanity tests (sign conventions, stall, FBW, gyroscopics)
+  game/            flight session, mission generator, scripted-mission objectives
+  ui/              menu, career screens, era-specific HUDs, archive artwork
+  career/          dynasty, campaign, legacy shop, family archive
+tests/             physics, combat, guidance, RWR, objectives, career, shop and archive tests
 ```
