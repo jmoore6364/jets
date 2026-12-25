@@ -9,7 +9,7 @@ import { ArcadeFlightModel } from '../engine/flight/arcadeModel';
 import type { FlightBody } from '../engine/flight/flightBody';
 import { buildAircraftMesh } from '../world/aircraftMesh';
 import { Gun, WWI_TWIN_MG, M61_VULCAN, type GunSpec } from '../engine/combat/projectiles';
-import { AIM9, R73, AIM120, R77, AIM54, type MissileSpec } from '../engine/combat/missiles';
+import { AIM9, R73, AIM120, R77, R27R, AIM54, type MissileSpec } from '../engine/combat/missiles';
 import type { EffectsPool } from '../world/effects';
 
 export function gunFor(spec: AircraftSpec): GunSpec {
@@ -43,7 +43,8 @@ export const LOADOUTS: Record<string, Loadout> = {
   // The fleet-defense load: four Phoenix on the tunnel, four Sidewinders.
   f14: { ir: AIM9, irCount: 4, bvr: AIM54, bvrCount: 4, bombs: 4, decoys: 30 },
   mig29: { ir: R73, irCount: 4, bvr: R77, bvrCount: 2, bombs: 0, decoys: 30 },
-  su27: { ir: R73, irCount: 6, bvr: R77, bvrCount: 4, bombs: 0, decoys: 40 },
+  // The Flanker's classic fit: semi-active R-27s — he must hold his lock to the end.
+  su27: { ir: R73, irCount: 6, bvr: R27R, bvrCount: 4, bombs: 0, decoys: 40 },
   backfire: { ir: null, irCount: 0, bvr: null, bvrCount: 0, bombs: 0, decoys: 30 }
 };
 

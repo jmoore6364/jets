@@ -1,11 +1,22 @@
 /**
- * IR missile + flare simulation.
+ * Missile + decoy simulation: heat seekers, radar missiles, flares, chaff.
  *
  * Every missile is a flying entity: boost-then-coast motor, G-limited
  * pursuit guidance with lead, a seeker cone that can lose the target,
- * flare decoying with per-missile resistance, and a proximity fuse.
+ * decoys with per-missile resistance, and a proximity fuse.
+ *
+ * Three guidance schemes, chosen per missile in data:
+ *   ir    heat seeker. Fire and forget; flares seduce it.
+ *   sarh  semi-active radar. Homes on the launcher's radar reflecting off
+ *         the target, so the launcher must keep illuminating all the way
+ *         in. Break the shooter's lock (or kill him) and it goes ballistic.
+ *   arh   active radar. Datalinked from the launcher until its own seeker
+ *         wakes up at "pitbull" range; without the datalink it flies to
+ *         where the target was going and looks for itself when it arrives.
+ * Chaff seduces a live radar seeker, and works best from the beam.
  */
 import * as THREE from 'three';
+import { beamAspect } from '../sensors/radar';
 
 export type SeekerKind = 'ir' | 'radar';
 export type DecoyKind = 'flare' | 'chaff';
@@ -23,40 +34,100 @@ export interface MissileSpec {
   lockRangeM: number;
   proxFuseM: number;
   damage: number;
-  /** Chance (0..1) to IGNORE any given matching decoy. */
-  flareResistance: number;
+  /** Chance (0..1) to IGNORE any given matching decoy (flare for IR, chaff for radar). */
+  decoyResistance: number;
+  guidance: GuidanceKind;
+  /** arh: range at which the missile's own radar takes over, m. */
+  pitbullRangeM?: number;
+  /** sarh: seconds of lost illumination the seeker rides out before it gives up. */
+  supportGraceS?: number;
+  /**
+   * Radar seekers: how much the doppler notch matters, 0..1. Chaff seduces
+   * (1 - notchGain)x as often nose/tail-on and (1 + notchGain)x on the beam.
+   */
+  notchGain?: number;
+}
+
+export type GuidanceKind = 'ir' | 'sarh' | 'arh';
+
+/** Where a missile in flight is getting its steering from. */
+export type MissilePhase = 'heat' | 'illuminated' | 'datalink' | 'inertial' | 'active' | 'decoyed' | 'lost';
+
+/** Read-only snapshot of a missile in flight, for RWR, HUD and AI. */
+export interface MissileView {
+  ownerId: number;
+  targetId: number;
+  spec: MissileSpec;
+  position: THREE.Vector3;
+  phase: MissilePhase;
+}
+
+/**
+ * Chance (0..1) that one matching decoy seduces this missile.
+ * `beam` is the target's beam aspect seen from the missile (0 = hot or
+ * cold, 1 = ninety degrees across). Heat seekers do not care about aspect.
+ */
+export function decoySeduceChance(spec: MissileSpec, beam: number): number {
+  const base = 1 - spec.decoyResistance;
+  if (spec.seeker !== 'radar') return base;
+  const g = spec.notchGain ?? 0;
+  const b = THREE.MathUtils.clamp(beam, 0, 1);
+  return THREE.MathUtils.clamp(base * (1 - g + 2 * g * b), 0, 1);
 }
 
 export const AIM9: MissileSpec = {
-  name: 'AIM-9', seeker: 'ir', accelMs2: 230, burnS: 5.0, maxSpeedMs: 900, turnG: 35,
-  seekerConeRad: 0.70, lockRangeM: 6000, proxFuseM: 9, damage: 5, flareResistance: 0.74
+  name: 'AIM-9', seeker: 'ir', guidance: 'ir', accelMs2: 230, burnS: 5.0, maxSpeedMs: 900, turnG: 35,
+  seekerConeRad: 0.70, lockRangeM: 6000, proxFuseM: 9, damage: 5, decoyResistance: 0.74
 };
 
 export const R73: MissileSpec = {
-  name: 'R-73', seeker: 'ir', accelMs2: 240, burnS: 4.6, maxSpeedMs: 880, turnG: 40,
-  seekerConeRad: 0.85, lockRangeM: 5500, proxFuseM: 9, damage: 5, flareResistance: 0.50
+  name: 'R-73', seeker: 'ir', guidance: 'ir', accelMs2: 240, burnS: 4.6, maxSpeedMs: 880, turnG: 40,
+  seekerConeRad: 0.85, lockRangeM: 5500, proxFuseM: 9, damage: 5, decoyResistance: 0.50
 };
 
 export const AIM120: MissileSpec = {
-  name: 'AIM-120', seeker: 'radar', accelMs2: 300, burnS: 6.5, maxSpeedMs: 1250, turnG: 30,
-  seekerConeRad: 1.0, lockRangeM: 15000, proxFuseM: 12, damage: 6, flareResistance: 0.66
+  name: 'AIM-120', seeker: 'radar', guidance: 'arh', accelMs2: 300, burnS: 6.5, maxSpeedMs: 1250, turnG: 30,
+  seekerConeRad: 1.0, lockRangeM: 15000, proxFuseM: 12, damage: 6, decoyResistance: 0.66,
+  pitbullRangeM: 5000, notchGain: 0.5
 };
 
 export const R77: MissileSpec = {
-  name: 'R-77', seeker: 'radar', accelMs2: 280, burnS: 6.0, maxSpeedMs: 1150, turnG: 28,
-  seekerConeRad: 1.0, lockRangeM: 13000, proxFuseM: 12, damage: 6, flareResistance: 0.55
+  name: 'R-77', seeker: 'radar', guidance: 'arh', accelMs2: 280, burnS: 6.0, maxSpeedMs: 1150, turnG: 28,
+  seekerConeRad: 1.0, lockRangeM: 13000, proxFuseM: 12, damage: 6, decoyResistance: 0.55,
+  pitbullRangeM: 4200, notchGain: 0.6
 };
 
-/** The Tomcat's arm: nothing else reaches this far, nothing else turns worse. */
+/** The Flanker's long arm: semi-active. Fast and far-reaching, but the
+ * shooter has to keep his nose on you until it arrives — and an older
+ * seeker that chaff from the beam makes a fool of. */
+export const R27R: MissileSpec = {
+  name: 'R-27R', seeker: 'radar', guidance: 'sarh', accelMs2: 290, burnS: 6.5, maxSpeedMs: 1200, turnG: 24,
+  seekerConeRad: 0.9, lockRangeM: 14000, proxFuseM: 13, damage: 7, decoyResistance: 0.6,
+  supportGraceS: 1.2, notchGain: 0.8
+};
+
+/** The Tomcat's arm: nothing else reaches this far, nothing else turns worse.
+ * Semi-active midcourse in life; here that is the datalink leg, with the
+ * biggest onboard radar of the lot for the terminal. */
 export const AIM54: MissileSpec = {
-  name: 'AIM-54', seeker: 'radar', accelMs2: 320, burnS: 8.0, maxSpeedMs: 1400, turnG: 18,
-  seekerConeRad: 1.0, lockRangeM: 24000, proxFuseM: 14, damage: 8, flareResistance: 0.7
+  name: 'AIM-54', seeker: 'radar', guidance: 'arh', accelMs2: 320, burnS: 8.0, maxSpeedMs: 1400, turnG: 18,
+  seekerConeRad: 1.0, lockRangeM: 24000, proxFuseM: 14, damage: 8, decoyResistance: 0.7,
+  pitbullRangeM: 7000, notchGain: 0.4
 };
 
+/** Command-guided from the launch vehicle's radar: the site steers it all
+ * the way, so killing the site (or dropping under its horizon) kills the shot. */
 export const SAM: MissileSpec = {
-  name: 'SA-8', seeker: 'radar', accelMs2: 260, burnS: 7.0, maxSpeedMs: 950, turnG: 22,
-  seekerConeRad: 1.2, lockRangeM: 8000, proxFuseM: 15, damage: 6, flareResistance: 0.5
+  name: 'SA-8', seeker: 'radar', guidance: 'sarh', accelMs2: 260, burnS: 7.0, maxSpeedMs: 950, turnG: 22,
+  seekerConeRad: 1.2, lockRangeM: 8000, proxFuseM: 15, damage: 6, decoyResistance: 0.5,
+  supportGraceS: 0.8, notchGain: 0.7
 };
+
+/**
+ * Radar support: is `ownerId` still illuminating / datalinking `targetId`?
+ * Supplied by the session, which knows who is locked onto whom.
+ */
+export type RadarSupport = (ownerId: number, targetId: number) => boolean;
 
 /** Minimal effects interface so the system runs headless in tests. */
 export interface FxSink {
@@ -89,6 +160,13 @@ interface Missile {
   /** When decoyed, missile chases this falling point instead of the target. */
   decoy: Flare | null;
   guided: boolean;
+  phase: MissilePhase;
+  /** arh: own radar is awake and tracking. */
+  seekerLive: boolean;
+  /** Last target state the launcher told the missile about (radar missiles). */
+  track: { pos: THREE.Vector3; vel: THREE.Vector3 } | null;
+  /** sarh: how long the illumination has been gone. */
+  unsupportedS: number;
   pos: THREE.Vector3;
   vel: THREE.Vector3;
   age: number;
@@ -125,6 +203,8 @@ export class MissileSystem {
     this.scene.add(mesh);
     this.missiles.push({
       active: true, spec, ownerId, targetId, decoy: null, guided: true,
+      phase: spec.guidance === 'ir' ? 'heat' : spec.guidance === 'sarh' ? 'illuminated' : 'datalink',
+      seekerLive: spec.guidance !== 'arh', track: null, unsupportedS: 0,
       pos: position.clone(),
       vel: platformVel.clone().addScaledVector(direction.clone().normalize(), 30),
       age: 0, smokeTimer: 0,
@@ -159,11 +239,25 @@ export class MissileSystem {
     return null;
   }
 
+  /** Every missile in flight, as read-only snapshots. */
+  views(): MissileView[] {
+    const out: MissileView[] = [];
+    for (const m of this.missiles) {
+      if (m.active) out.push({ ownerId: m.ownerId, targetId: m.targetId, spec: m.spec, position: m.pos, phase: m.phase });
+    }
+    return out;
+  }
+
+  /**
+   * @param support radar support for sarh/arh missiles. Omitted = every
+   *   launcher holds its lock forever (headless tests, simple callers).
+   */
   update(
     dt: number,
     targets: MissileTargetView[],
     terrainHeight: (x: number, z: number) => number,
-    onHit: (targetId: number, damage: number, ownerId: number) => void
+    onHit: (targetId: number, damage: number, ownerId: number) => void,
+    support?: RadarSupport
   ): void {
     // Flares fall and fade
     for (const f of this.flares) {
@@ -195,44 +289,95 @@ export class MissileSystem {
       const target = targets.find(t => t.id === m.targetId);
       let aim: THREE.Vector3 | null = null;
 
+      const g = m.spec.guidance;
+      const supported = g === 'ir' || !support || support(m.ownerId, m.targetId);
+
       if (m.decoy) {
         aim = m.decoy.life > 0 ? m.decoy.pos : null;
         if (!aim) m.guided = false;
       } else if (m.guided && target?.alive) {
-        const toTgt = target.position.clone().sub(m.pos);
-        const dist = toTgt.length();
         const vhat = m.vel.clone().normalize();
-        const angleOff = Math.acos(THREE.MathUtils.clamp(toTgt.clone().normalize().dot(vhat), -1, 1));
-        if (angleOff > m.spec.seekerConeRad) {
-          m.guided = false; // target escaped the seeker
-        } else {
-          // Decoy consideration: only the matching kind seduces this seeker
-          // (flares vs IR, chaff vs radar), fresh and inside the cone.
-          const wantKind: DecoyKind = m.spec.seeker === 'ir' ? 'flare' : 'chaff';
-          for (const f of this.flares) {
-            if (f.ownerId !== m.targetId || f.kind !== wantKind || m.consideredFlares.has(f.id)) continue;
-            if (f.life < FLARE_LIFE_S - 1.2) continue; // only hot, fresh flares seduce
-            const toFlare = f.pos.clone().sub(m.pos);
-            if (toFlare.length() > 2500) continue;
-            const flareAngle = Math.acos(THREE.MathUtils.clamp(toFlare.normalize().dot(vhat), -1, 1));
-            if (flareAngle > m.spec.seekerConeRad) continue;
-            m.consideredFlares.add(f.id);
-            if (this.rng() > m.spec.flareResistance) {
-              m.decoy = f;
-              break;
-            }
-          }
-          if (!m.decoy) {
-            // Lead pursuit: aim ahead of the target
-            const tof = dist / Math.max(speed, 150);
-            aim = target.position.clone().addScaledVector(target.velocity, tof * 0.85);
+        let homing = true; // is a seeker actually looking at the target this step?
+
+        if (g === 'sarh') {
+          if (supported) {
+            m.unsupportedS = 0;
           } else {
-            aim = m.decoy.pos;
+            // No reflected energy to home on: coast, and give up if it stays dark.
+            m.unsupportedS += dt;
+            homing = false;
+            if (m.unsupportedS > (m.spec.supportGraceS ?? 1)) m.guided = false;
+          }
+        } else if (g === 'arh' && !m.seekerLive) {
+          homing = false;
+          // Midcourse: steer on what the launcher last said about the target.
+          if (!m.track) m.track = { pos: target.position.clone(), vel: target.velocity.clone() };
+          if (supported) {
+            m.track.pos.copy(target.position);
+            m.track.vel.copy(target.velocity);
+          } else {
+            m.track.pos.addScaledVector(m.track.vel, dt);
+          }
+          const pitbull = m.spec.pitbullRangeM ?? 4000;
+          if (m.pos.distanceTo(m.track.pos) < pitbull) {
+            // Seeker on. The target is either in the basket or it is not.
+            const toTruth = target.position.clone().sub(m.pos);
+            const off = Math.acos(THREE.MathUtils.clamp(toTruth.clone().normalize().dot(vhat), -1, 1));
+            if (toTruth.length() < pitbull * 1.25 && off <= m.spec.seekerConeRad) {
+              m.seekerLive = true;
+              homing = true;
+            } else {
+              m.guided = false;
+            }
+          } else {
+            const tof = m.pos.distanceTo(m.track.pos) / Math.max(speed, 150);
+            aim = m.track.pos.clone().addScaledVector(m.track.vel, tof * 0.85);
+          }
+        }
+
+        if (homing && m.guided) {
+          const toTgt = target.position.clone().sub(m.pos);
+          const dist = toTgt.length();
+          const angleOff = Math.acos(THREE.MathUtils.clamp(toTgt.clone().normalize().dot(vhat), -1, 1));
+          if (angleOff > m.spec.seekerConeRad) {
+            m.guided = false; // target escaped the seeker
+          } else {
+            // Decoy consideration: only the matching kind seduces this seeker
+            // (flares vs IR, chaff vs radar), fresh and inside the cone.
+            const wantKind: DecoyKind = m.spec.seeker === 'ir' ? 'flare' : 'chaff';
+            const resist = 1 - decoySeduceChance(m.spec, beamAspect(m.pos, target.position, target.velocity));
+            for (const f of this.flares) {
+              if (f.ownerId !== m.targetId || f.kind !== wantKind || m.consideredFlares.has(f.id)) continue;
+              if (f.life < FLARE_LIFE_S - 1.2) continue; // only hot, fresh decoys seduce
+              const toFlare = f.pos.clone().sub(m.pos);
+              if (toFlare.length() > 2500) continue;
+              const flareAngle = Math.acos(THREE.MathUtils.clamp(toFlare.normalize().dot(vhat), -1, 1));
+              if (flareAngle > m.spec.seekerConeRad) continue;
+              m.consideredFlares.add(f.id);
+              if (this.rng() > resist) {
+                m.decoy = f;
+                break;
+              }
+            }
+            if (!m.decoy) {
+              // Lead pursuit: aim ahead of the target
+              const tof = dist / Math.max(speed, 150);
+              aim = target.position.clone().addScaledVector(target.velocity, tof * 0.85);
+            } else {
+              aim = m.decoy.pos;
+            }
           }
         }
       } else {
         m.guided = false;
       }
+
+      m.phase = m.decoy ? 'decoyed'
+        : !m.guided ? 'lost'
+        : g === 'ir' ? 'heat'
+        : g === 'sarh' ? 'illuminated'
+        : m.seekerLive ? 'active'
+        : supported ? 'datalink' : 'inertial';
 
       if (aim) {
         const vhat = m.vel.clone().normalize();

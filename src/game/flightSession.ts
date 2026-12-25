@@ -14,7 +14,9 @@ import {
 import { EffectsPool } from '../world/effects';
 import { createHud, type CockpitHud, type CombatInfo } from '../ui/hud';
 import { ProjectileSystem, type HitTarget, type GunSpec } from '../engine/combat/projectiles';
-import { MissileSystem, SAM, type MissileTargetView, type MissileSpec } from '../engine/combat/missiles';
+import { MissileSystem, SAM, type MissileTargetView, type MissileSpec, type MissileView } from '../engine/combat/missiles';
+import { radarSees } from '../engine/sensors/radar';
+import { radarFor } from '../era/modern/radars';
 import { FlakSystem } from '../engine/combat/flak';
 import { WingTrails, trailActive } from '../world/trails';
 import { BombSystem, predictImpact } from '../engine/combat/bombs';
@@ -44,6 +46,8 @@ const SPAWN_ALT = { wwi: 600, modern: 1500 };
 
 interface Pilot {
   wantsFire: boolean;
+  /** A missile the pilot has been warned about; AI pilots may defend. */
+  missileThreat?: THREE.Vector3 | null;
   update(dt: number, me: Combatant['model'], target: Combatant['model'] | null, aglM: number): void;
 }
 
@@ -291,6 +295,7 @@ export class FlightSession {
     enemy.maxHp = Math.max(2, Math.round(enemy.maxHp * d.hpMult));
     enemy.hp = enemy.maxHp;
     enemy.flares = d.flareCount;
+    enemy.chaff = Math.min(enemy.chaff, d.flareCount);
   }
 
   // ---------------- Mission setup ----------------
@@ -1144,8 +1149,12 @@ export class FlightSession {
     }
 
     // Maintain / drop the lock (radar shots hold lock much farther out)
-    const lockRange = this.selectedWeapon === 'bvr' ? (this.player.bvrSpec?.lockRangeM ?? 16000) * 1.05 : 9000;
-    if (this.lockedTarget && (!this.lockedTarget.alive || !this.inSeekerEnvelope(this.lockedTarget, 1.0, lockRange))) {
+    // A radar lock lives inside the antenna gimbal: turn the target past it
+    // and the lock breaks — along with any missile still riding the radar.
+    const bvrSel = this.selectedWeapon === 'bvr';
+    const lockRange = bvrSel ? (this.player.bvrSpec?.lockRangeM ?? 16000) * 1.05 : 9000;
+    const lockCone = bvrSel ? (radarFor(this.player.spec.id)?.gimbalRad ?? 1.0) : 1.0;
+    if (this.lockedTarget && (!this.lockedTarget.alive || !this.inSeekerEnvelope(this.lockedTarget, lockCone, lockRange))) {
       this.lockedTarget = null;
     }
     // Missiles want a lock — grab one automatically when selected
@@ -1209,6 +1218,12 @@ export class FlightSession {
   /** Enemy jets shoot back and defend themselves. */
   private updateAiWeapons(dt: number): void {
     if (!this.missileSystem) return;
+    const inboundByTarget = new Map<number, MissileView[]>();
+    for (const v of this.missileSystem.views()) {
+      if (v.phase === 'lost' || v.phase === 'decoyed') continue;
+      const list = inboundByTarget.get(v.targetId);
+      if (list) list.push(v); else inboundByTarget.set(v.targetId, [v]);
+    }
     for (const c of this.combatants) {
       if (c === this.player || !c.alive || !c.missileSpec) continue;
 
@@ -1222,8 +1237,10 @@ export class FlightSession {
         const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(c.model.quaternion);
         const angle = Math.acos(THREE.MathUtils.clamp(to.normalize().dot(fwd), -1, 1));
         // Stealth: the Raptor's return shrinks everyone's engagement basket.
-        const stealth = target === this.player && this.player.spec.id === 'f22' ? 0.55 : 1;
-        const bvrShot = c.bvrSpec && c.bvrMissiles > 0 && dist > 4500 * stealth && dist < 9500 * stealth && angle < 0.25;
+        const stealth = this.signatureOf(target);
+        // A radar shot needs a radar lock — no lock, no launch.
+        const bvrShot = c.bvrSpec && c.bvrMissiles > 0 && dist > 4500 * stealth && dist < 9500 * stealth && angle < 0.25
+          && this.aiRadarLock(c) === target;
         const irShot = dist > 1200 && dist < 5500 && angle < 0.35 && c.missiles > 0;
         if (bvrShot || irShot) {
           const spec = bvrShot ? c.bvrSpec! : c.missileSpec;
@@ -1236,25 +1253,82 @@ export class FlightSession {
         }
       }
 
-      // Pop flares while a missile is inbound
-      // Defensive flares come in discrete bursts with a real cooldown — the
-      // AI can no longer spoof every missile with a continuous flare stream.
+      // Countermeasures in discrete bursts with a real cooldown, matched to
+      // the threat: chaff for a radar missile, flares for a heat seeker.
+      const inbound = inboundByTarget.get(c.id);
+      const radarInbound = !!inbound?.some(v => v.spec.seeker === 'radar');
+      const irInbound = !!inbound?.some(v => v.spec.seeker === 'ir');
       const fcd = (this.aiFlareCooldown.get(c) ?? 0) - dt;
       this.aiFlareCooldown.set(c, fcd);
-      if (fcd <= 0 && (c.flares > 0 || c.chaff > 0) && this.missileSystem.inboundFor(c.id)) {
+      if (fcd <= 0 && ((irInbound && c.flares > 0) || (radarInbound && c.chaff > 0))) {
         this.aiFlareCooldown.set(c, difficultyParams().flareBurstCooldown);
         for (let i = 0; i < 2; i++) {
-          if (c.flares > 0) {
+          if (irInbound && c.flares > 0) {
             c.flares--;
             this.missileSystem.dropFlare(c.id, c.model.position, c.model.velocity, 'flare');
           }
-          if (c.chaff > 0) {
+          if (radarInbound && c.chaff > 0) {
             c.chaff--;
             this.missileSystem.dropFlare(c.id, c.model.position, c.model.velocity, 'chaff');
           }
         }
       }
+
+      // What the pilot knows: his RWR sees a radar missile that is being
+      // illuminated or has gone active; a heat seeker he only sees up close.
+      const pilot = this.pilots.get(c);
+      if (pilot && 'missileThreat' in pilot) {
+        let threat: THREE.Vector3 | null = null;
+        let nearest = Infinity;
+        for (const v of inbound ?? []) {
+          const d = v.position.distanceTo(c.model.position);
+          const known = v.spec.seeker === 'radar'
+            ? (v.phase === 'illuminated' || v.phase === 'active') && d < 9000
+            : d < 2200;
+          if (known && d < nearest) { nearest = d; threat = v.position; }
+        }
+        pilot.missileThreat = threat;
+      }
     }
+  }
+
+  /**
+   * Is `ownerId`'s radar still on `targetId`? Semi-active missiles need this
+   * all the way in; active ones until their own seeker wakes up.
+   */
+  private radarSupport = (ownerId: number, targetId: number): boolean => {
+    const target = this.combatants.find(c => c.id === targetId);
+    if (!target?.alive) return false;
+    if (ownerId === this.player.id) {
+      return this.playerDown === 'flying' && this.lockedTarget === target && this.selectedWeapon === 'bvr';
+    }
+    const site = this.groundTargets.find(g => g.id === ownerId);
+    if (site) return this.samTracks(site, target);
+    const owner = this.combatants.find(c => c.id === ownerId);
+    if (!owner?.alive || !owner.bvrSpec) return false;
+    return this.aiRadarLock(owner) === target;
+  };
+
+  /** The aircraft an AI jet's radar is locked onto right now, if any. */
+  private aiRadarLock(c: Combatant): Combatant | null {
+    const radar = radarFor(c.spec.id);
+    if (!radar?.canLock || !c.bvrSpec || !c.alive) return null;
+    const target = this.pickTarget(c);
+    if (!target) return null;
+    const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(c.model.quaternion);
+    const range = c.bvrSpec.lockRangeM * this.signatureOf(target);
+    return radarSees(c.model.position, fwd, target.model.position, radar.gimbalRad, range) ? target : null;
+  }
+
+  /** Radar-return multiplier: the Raptor shrinks everyone's engagement basket. */
+  private signatureOf(c: Combatant): number {
+    return c.spec.id === 'f22' ? 0.55 : 1;
+  }
+
+  /** Can this SAM vehicle's radar track the aircraft right now? */
+  private samTracks(site: FlightSession['groundTargets'][number], target: Combatant): boolean {
+    if (site.kind !== 'sam' || !site.alive || !target.alive) return false;
+    return site.pos.distanceTo(target.model.position) < SAM.lockRangeM * 1.15 * this.signatureOf(target);
   }
 
   private stepPhysics(dt: number): void {
@@ -1319,8 +1393,8 @@ export class FlightSession {
         const dish = site.mesh.getObjectByName('samDish');
         if (dish) dish.rotation.y += dt * 1.5;
         const dist = site.pos.distanceTo(this.player.model.position);
-        const samStealth = this.player.spec.id === 'f22' ? 0.55 : 1;
-        if (site.cooldown <= 0 && dist < SAM.lockRangeM * samStealth) {
+        const samStealth = this.signatureOf(this.player);
+        if (site.cooldown <= 0 && dist < SAM.lockRangeM * samStealth && this.samTracks(site, this.player)) {
           site.cooldown = 13 + Math.random() * 6;
           const up = this.player.model.position.clone().sub(site.pos).normalize().add(new THREE.Vector3(0, 0.6, 0)).normalize();
           this.missileSystem.launch(SAM, site.id, site.pos.clone().addScaledVector(up, 4), up, new THREE.Vector3(), this.player.id);
@@ -1334,7 +1408,7 @@ export class FlightSession {
       this.missileSystem.update(dt, views, this.env.terrainHeight, (targetId, damage, by) => {
         const victim = this.combatants.find(c => c.id === targetId);
         if (victim) this.onCombatantHit(victim, damage, by);
-      });
+      }, this.radarSupport);
     }
 
     // Projectiles vs airframes + balloon
@@ -1670,7 +1744,9 @@ export class FlightSession {
         missiles: this.selectedWeapon === 'bomb' ? this.player.bombs
           : this.selectedWeapon === 'bvr' ? this.player.bvrMissiles : this.player.missiles,
         flares: this.player.flares,
-        locked: !!this.lockedTarget
+        chaff: this.player.chaff,
+        locked: !!this.lockedTarget,
+        inFlight: this.ownRadarMissileStatus()
       };
       const inbound = this.missileSystem?.inboundFor(this.player.id);
       if (inbound) {
@@ -1777,6 +1853,18 @@ export class FlightSession {
       }
     }
     return info;
+  }
+
+  /** What the player's newest radar missile in flight is doing, for the HUD. */
+  private ownRadarMissileStatus(): string | undefined {
+    const mine = this.missileSystem?.views().filter(v => v.ownerId === this.player.id && v.spec.seeker === 'radar');
+    const v = mine?.[mine.length - 1];
+    if (!v) return undefined;
+    const word = {
+      heat: '', illuminated: 'HOLD LOCK', datalink: 'DATALINK', inertial: 'NO LINK',
+      active: 'PITBULL', decoyed: 'TRASHED', lost: 'TRASHED'
+    }[v.phase];
+    return `${v.spec.name} ${word}`;
   }
 
   /** A line of chatter: stacked, era-styled, self-fading. */

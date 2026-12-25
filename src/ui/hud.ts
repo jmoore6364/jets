@@ -40,7 +40,10 @@ export interface CombatInfo {
     name: string;
     missiles: number;
     flares: number;
+    chaff?: number;
     locked: boolean;
+    /** Status of the player's radar missile in flight, e.g. "AIM-120 PITBULL". */
+    inFlight?: string;
   };
   /** RWR: an enemy radar is painting us (yellow spike, pre-launch). */
   rwr?: { dirX: number; dirY: number; behind: boolean };
@@ -245,10 +248,16 @@ export class ModernHud extends CanvasHud {
       c.fillText(sel, spdX - 8, boxY + 82);
       c.fillStyle = GREEN;
       c.fillStyle = GREEN_DIM;
-      c.fillText(`FLR ${wp.flares}`, spdX - 8, boxY + 102);
+      c.fillText(`FLR ${wp.flares}${wp.chaff !== undefined ? `  CHF ${wp.chaff}` : ''}`, spdX - 8, boxY + 102);
       c.fillStyle = GREEN;
       if ((wp.kind === 'msl' || wp.kind === 'bvr') && !wp.locked) {
         c.fillText('NO LOCK', spdX - 8, boxY + 122);
+      }
+      if (wp.inFlight) {
+        const bad = /TRASHED|NO LINK/.test(wp.inFlight);
+        c.fillStyle = bad ? 'rgba(255,210,80,0.95)' : GREEN;
+        c.fillText(wp.inFlight, spdX - 8, boxY + 142);
+        c.fillStyle = GREEN;
       }
     } else {
       c.fillText(`GUN ${combat.ammo}`, spdX - 8, boxY + 82);
