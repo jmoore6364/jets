@@ -12,6 +12,7 @@
 import type { FlightBody } from '../engine/flight/flightBody';
 import type { InputManager } from '../engine/input';
 import { viewportSize } from '../engine/viewport';
+import { rwrCallout, type RwrContact } from '../engine/sensors/rwr';
 
 const MS_TO_KTS = 1.94384;
 const MS_TO_MPH = 2.23694;
@@ -45,8 +46,8 @@ export interface CombatInfo {
     /** Status of the player's radar missile in flight, e.g. "AIM-120 PITBULL". */
     inFlight?: string;
   };
-  /** RWR: an enemy radar is painting us (yellow spike, pre-launch). */
-  rwr?: { dirX: number; dirY: number; behind: boolean };
+  /** RWR picture: every radar painting us, most dangerous first. */
+  rwr?: RwrContact[];
   /** Radar B-scope contacts: bearing relative to the nose, range out to 30 km. */
   contacts?: Array<{
     bearingRad: number;
@@ -133,6 +134,8 @@ abstract class CanvasHud implements CockpitHud {
 
 /* ================================ MODERN ================================ */
 
+const RWR_AMBER = 'rgba(255,210,80,0.95)';
+const RWR_RED = 'rgba(255,70,55,0.98)';
 const GREEN = 'rgba(80,255,130,0.95)';
 const GREEN_DIM = 'rgba(80,255,130,0.55)';
 
@@ -387,6 +390,7 @@ export class ModernHud extends CanvasHud {
 
     // ---- Radar B-scope ----
     if (combat.contacts) this.drawRadarScope(combat);
+    if (combat.rwr) this.drawRwr(combat.rwr);
 
     // ---- Approach guidance (the meatball) ----
     if (combat.approach) {
@@ -433,27 +437,17 @@ export class ModernHud extends CanvasHud {
       c.font = 'bold 22px Consolas, Menlo, monospace';
       if (Math.floor(performance.now() / 250) % 2 === 0) c.fillText('STALL', cx, cy - h * 0.2);
     }
-    if (combat.rwr && !combat.threat) {
-      // Yellow spike: someone's radar is on you. Not shot at — yet.
-      const flash = Math.floor(performance.now() / 400) % 2 === 0;
-      c.fillStyle = 'rgba(255,210,80,0.9)';
-      if (flash) {
-        c.font = 'bold 16px Consolas, Menlo, monospace';
-        c.fillText('SPIKE', cx, cy + h * 0.13);
+    if (combat.rwr) {
+      const call = rwrCallout(combat.rwr);
+      if (call) {
+        const launch = combat.rwr[0].state === 'launch';
+        const flash = Math.floor(performance.now() / (launch ? 160 : 420)) % 2 === 0;
+        if (flash || !launch) {
+          c.fillStyle = launch ? RWR_RED : RWR_AMBER;
+          c.font = 'bold 16px Consolas, Menlo, monospace';
+          c.fillText(call, cx, cy + h * 0.115);
+        }
       }
-      let dx = combat.rwr.dirX, dy = -combat.rwr.dirY;
-      if (combat.rwr.behind) { dx = -dx; dy = -dy; }
-      const len = Math.max(Math.abs(dx), Math.abs(dy), 1e-4);
-      const ex = cx + (dx / len) * w * 0.3;
-      const ey = cy + (dy / len) * h * 0.28;
-      c.save();
-      c.translate(ex, ey);
-      c.rotate(Math.atan2(dy, dx));
-      c.beginPath();
-      c.moveTo(10, 0); c.lineTo(-5, -6); c.lineTo(-5, 6);
-      c.closePath();
-      c.fill();
-      c.restore();
     }
     if (combat.threat) {
       const flash = Math.floor(performance.now() / 180) % 2 === 0;
@@ -488,6 +482,69 @@ export class ModernHud extends CanvasHud {
       c.stroke();
     }
     void cockpitMode; // full glass HUD in both views
+  }
+
+  /**
+   * RWR scope: nose up, emitters by bearing. The scope does not know range,
+   * so rings mean danger: a searching radar sits on the outer ring, one that
+   * has locked moves inside it, and anything guiding a missile (or the
+   * missile itself, "M") flashes near the centre. The symbol is the emitter
+   * type. Shapes are redundant with colour: bare = search, diamond = lock,
+   * circle = launch.
+   */
+  private drawRwr(contacts: RwrContact[]): void {
+    const c = this.ctx;
+    const { h } = this;
+    const scope = Math.min(132, h * 0.24); // matches the B-scope beside it
+    const r = scope / 2;
+    const ox = 20 + scope + 26 + r;
+    const oy = h - 26 - r;
+
+    c.save();
+    c.shadowBlur = 0;
+    c.lineWidth = 1;
+    c.fillStyle = 'rgba(0,12,4,0.35)';
+    c.beginPath(); c.arc(ox, oy, r, 0, Math.PI * 2); c.fill();
+    c.strokeStyle = 'rgba(60,255,110,0.55)';
+    c.beginPath(); c.arc(ox, oy, r, 0, Math.PI * 2); c.stroke();
+    c.setLineDash([2, 4]);
+    c.beginPath(); c.arc(ox, oy, r * 0.55, 0, Math.PI * 2); c.stroke();
+    c.setLineDash([]);
+    // nose tick + own-ship cross
+    c.beginPath();
+    c.moveTo(ox, oy - r); c.lineTo(ox, oy - r + 7);
+    c.moveTo(ox - 4, oy); c.lineTo(ox + 4, oy);
+    c.moveTo(ox, oy - 4); c.lineTo(ox, oy + 4);
+    c.stroke();
+    c.font = '10px Consolas, Menlo, monospace';
+    c.textAlign = 'left';
+    c.fillStyle = GREEN_DIM;
+    c.fillText('RWR', ox - r, oy - r - 7);
+
+    const now = performance.now();
+    c.textAlign = 'center';
+    c.font = 'bold 12px Consolas, Menlo, monospace';
+    // Draw least dangerous first so the worst threat ends up on top.
+    for (let i = contacts.length - 1; i >= 0; i--) {
+      const t = contacts[i];
+      const ring = t.kind === 'missile' ? 0.26 : t.state === 'launch' ? 0.4 : t.state === 'lock' ? 0.55 : 0.82;
+      const px = ox + Math.sin(t.bearingRad) * r * ring;
+      const py = oy - Math.cos(t.bearingRad) * r * ring;
+      if (t.state === 'launch' && Math.floor(now / 160) % 2 === 1) continue; // flash
+      const color = t.state === 'launch' ? RWR_RED : t.state === 'lock' ? RWR_AMBER : 'rgba(80,255,130,0.9)';
+      c.fillStyle = color;
+      c.strokeStyle = color;
+      c.fillText(t.symbol, px, py + 0.5);
+      if (t.state === 'lock') {
+        c.beginPath();
+        c.moveTo(px, py - 11); c.lineTo(px + 12, py); c.lineTo(px, py + 11); c.lineTo(px - 12, py);
+        c.closePath();
+        c.stroke();
+      } else if (t.state === 'launch') {
+        c.beginPath(); c.arc(px, py, 10.5, 0, Math.PI * 2); c.stroke();
+      }
+    }
+    c.restore();
   }
 
   /**

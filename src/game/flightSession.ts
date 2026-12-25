@@ -16,7 +16,8 @@ import { createHud, type CockpitHud, type CombatInfo } from '../ui/hud';
 import { ProjectileSystem, type HitTarget, type GunSpec } from '../engine/combat/projectiles';
 import { MissileSystem, SAM, type MissileTargetView, type MissileSpec, type MissileView } from '../engine/combat/missiles';
 import { radarSees } from '../engine/sensors/radar';
-import { radarFor } from '../era/modern/radars';
+import { radarFor, RADARS } from '../era/modern/radars';
+import { rwrPicture, rwrAlert, type RwrEmitter, type RwrContact, type RwrAlert } from '../engine/sensors/rwr';
 import { FlakSystem } from '../engine/combat/flak';
 import { WingTrails, trailActive } from '../world/trails';
 import { BombSystem, predictImpact } from '../engine/combat/bombs';
@@ -970,6 +971,7 @@ export class FlightSession {
           ? (this.lockedTarget ? 'lock' : 'seek')
           : 'off',
         inbound: !!this.missileSystem?.inboundFor(this.player.id),
+        rwr: this.rwrAudio(),
         combat: (() => {
           const near = this.pickTarget(this.player);
           if (!near || this.playerDown !== 'flying') return 0;
@@ -1752,31 +1754,8 @@ export class FlightSession {
       if (inbound) {
         const v = inbound.pos.clone().project(this.camera);
         info.threat = { dirX: v.x, dirY: v.y, behind: v.z >= 1 };
-      } else {
-        // RWR: spike when an enemy radar is on us (nose-on inside its range)
-        for (const c of this.combatants) {
-          if (!c.alive || c.side === this.player.side || !c.bvrSpec) continue;
-          const to = this.player.model.position.clone().sub(c.model.position);
-          const dist = to.length();
-          if (dist > 11000) continue;
-          const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(c.model.quaternion);
-          if (to.normalize().dot(fwd) > Math.cos(0.3)) {
-            const v = c.model.position.clone().project(this.camera);
-            info.rwr = { dirX: v.x, dirY: v.y, behind: v.z >= 1 };
-            break;
-          }
-        }
-        if (!info.rwr) {
-          for (const site of this.groundTargets) {
-            if (site.kind !== 'sam' || !site.alive) continue;
-            if (site.pos.distanceTo(this.player.model.position) < SAM.lockRangeM * 1.2) {
-              const v = site.pos.clone().project(this.camera);
-              info.rwr = { dirX: v.x, dirY: v.y, behind: v.z >= 1 };
-              break;
-            }
-          }
-        }
       }
+      info.rwr = this.rwrContacts();
     }
 
     // WWI carries bombs too — a minimal weapon readout when selected.
@@ -1853,6 +1832,61 @@ export class FlightSession {
       }
     }
     return info;
+  }
+
+  private rwrHeard = new Set<number>();
+
+  /** Warning tone for the worst thing on the scope, plus a blip per new emitter. */
+  private rwrAudio(): RwrAlert {
+    const contacts = this.rwrContacts();
+    const ids = new Set(contacts.map(c => c.id));
+    for (const id of ids) {
+      if (!this.rwrHeard.has(id)) this.audio?.rwrNewContact();
+    }
+    this.rwrHeard = ids;
+    return rwrAlert(contacts);
+  }
+
+  /** Everything radiating at the player right now, classified for the RWR. */
+  private rwrContacts(): RwrContact[] {
+    if (!this.missileSystem || this.playerDown !== 'flying') return [];
+    const me = this.player;
+    const views = this.missileSystem.views().filter(v => v.targetId === me.id);
+    const guiding = (ownerId: number) => views.some(v => v.ownerId === ownerId && v.phase === 'illuminated');
+    const emitters: RwrEmitter[] = [];
+    for (const c of this.combatants) {
+      if (!c.alive || c.side === me.side) continue;
+      const radar = radarFor(c.spec.id);
+      if (!radar) continue;
+      emitters.push({
+        id: c.id, symbol: radar.rwrSymbol, kind: 'air',
+        position: c.model.position,
+        forward: new THREE.Vector3(0, 0, -1).applyQuaternion(c.model.quaternion),
+        gimbalRad: radar.gimbalRad,
+        searchRangeM: radar.searchRangeM * this.signatureOf(me),
+        lockedOnMe: this.aiRadarLock(c) === me,
+        guidingAtMe: guiding(c.id)
+      });
+    }
+    for (const site of this.groundTargets) {
+      if (site.kind !== 'sam' || !site.alive) continue;
+      emitters.push({
+        id: site.id, symbol: RADARS.sa8.rwrSymbol, kind: 'ground',
+        position: site.pos, forward: null, gimbalRad: Math.PI,
+        searchRangeM: RADARS.sa8.searchRangeM * this.signatureOf(me),
+        lockedOnMe: this.samTracks(site, me),
+        guidingAtMe: guiding(site.id)
+      });
+    }
+    views.forEach((v, i) => {
+      if (v.phase !== 'active') return;
+      emitters.push({
+        id: 5000 + i, symbol: 'M', kind: 'missile', position: v.position, forward: null,
+        gimbalRad: Math.PI, searchRangeM: (v.spec.pitbullRangeM ?? 4000) * 1.5,
+        lockedOnMe: true, guidingAtMe: true
+      });
+    });
+    return rwrPicture({ position: me.model.position, headingRad: me.model.sample.headingRad }, emitters);
   }
 
   /** What the player's newest radar missile in flight is doing, for the HUD. */
