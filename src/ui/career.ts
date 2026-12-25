@@ -12,10 +12,13 @@ import {
   type Dynasty, type Side, type Consequences
 } from '../career/dynasty';
 import { LEGACY_UNLOCKS, availableLegacy, buyUnlock, hasUnlock } from '../career/legacyShop';
-import { getCampaign, applyCampaignOutcome, warStatusLine, type Campaign } from '../career/campaign';
+import { getCampaign, applyCampaignOutcome, warStatusLine, type Campaign, type CampaignDelta } from '../career/campaign';
 import { availableMounts, selectedMount, setMount } from '../game/mount';
 import { exportSave, importSave } from '../career/backup';
-import { generateMission, type Mission } from '../game/mission';
+import { generateMission, buildSetPiece, type Mission } from '../game/mission';
+import { SET_PIECES } from '../era/modern/setpieces';
+import { setPieceDone, scoreSetPiece, FIRST_COMPLETION_LEGACY, BONUS_OBJECTIVE_LEGACY } from '../career/setpieces';
+import { isConstraint } from '../game/objectives';
 import type { SessionResult } from '../game/flightSession';
 
 export function aircraftForSide(side: Side): AircraftSpec {
@@ -65,9 +68,12 @@ export class CareerUI {
       missionComplete: result.missionComplete === true
     });
 
-    // The war moves whether you made it back or not.
+    // The war moves whether you made it back or not — except on the
+    // training range, which is nobody's front line.
+    const training = !!result.training;
     const camp = getCampaign(this.era, p.side);
-    const delta = applyCampaignOutcome(camp, {
+    const quiet: CampaignDelta = { frontDelta: 0, wingmanFate: null, wingman2Fate: null, replacement: null, newAce: null, ended: null };
+    const delta = training ? quiet : applyCampaignOutcome(camp, {
       missionComplete: result.missionComplete === true,
       playerPlaneLost: !result.survived,
       wingmanName: mission.wingman?.name ?? null,
@@ -93,6 +99,19 @@ export class CareerUI {
     const lines: string[] = [];
     lines.push(result.missionComplete ? 'Mission accomplished.' :
       survived ? 'Mission failed.' : this.era === 'wwi' ? 'The patrol did not return.' : 'Aircraft lost, pilot with it.');
+
+    // Set pieces: the objective sheet, then what it paid.
+    if (result.objectives && mission.setPieceId) {
+      for (const o of result.objectives) {
+        const mark = o.status === 'done' ? '✔' : o.status === 'failed' ? '✘' : '–';
+        const tail = o.status === 'pending' ? (o.optional ? ' (bonus not earned)' : ' (not achieved)') : o.optional ? ' (bonus)' : '';
+        lines.push(`<span class="obj obj-${o.status}">${mark} ${o.label}${tail}</span>`);
+      }
+      const score = scoreSetPiece(d, p, mission.setPieceId, result.missionComplete === true, result.objectives);
+      if (score.firstCompletion) lines.push(`First time the family has flown this one through. +${FIRST_COMPLETION_LEGACY} legacy.`);
+      if (score.bonusesEarned) lines.push(`${score.bonusesEarned} bonus objective${score.bonusesEarned === 1 ? '' : 's'}: +${score.bonusesEarned * BONUS_OBJECTIVE_LEGACY} legacy.`);
+      if (training) lines.push('Training sortie: nothing was shot down and the front did not move.');
+    }
     if (result.kills > 0) lines.push(`${result.kills} ${result.kills === 1 ? 'victory' : 'victories'} confirmed.`);
     if (result.landed && result.missionComplete) {
       lines.push('Wheels down on the home strip, airframe intact. +5 legacy.');
@@ -115,7 +134,7 @@ export class CareerUI {
     }
     if (delta.newAce) lines.push(`Word from across the lines: a new champion rises — ${delta.newAce}.`);
     if (delta.replacement) lines.push(`A replacement pilot joined the squadron: ${delta.replacement}.`);
-    lines.push(`The front ${delta.frontDelta >= 0 ? 'moved our way' : 'slipped'} (${delta.frontDelta >= 0 ? '+' : ''}${delta.frontDelta}). ${warStatusLine(camp)}`);
+    if (!training) lines.push(`The front ${delta.frontDelta >= 0 ? 'moved our way' : 'slipped'} (${delta.frontDelta >= 0 ? '+' : ''}${delta.frontDelta}). ${warStatusLine(camp)}`);
     for (const m of cons.newMedals) lines.push(`Awarded the ${m.name}.`);
     if (cons.promotedTo) lines.push(`Promoted to ${cons.promotedTo}.`);
     if (cons.becameAce) lines.push(`${p.firstName} ${d.surname} is now an ACE.`);
@@ -201,6 +220,7 @@ export class CareerUI {
       ${history}
       <div class="career-actions">
         <button data-act="fly" class="primary">FLY NEXT MISSION</button>
+        ${this.era === 'modern' ? '<button data-act="setpieces">SET PIECES</button>' : ''}
         <button data-act="shop">LEGACY · ${availableLegacy(d)} PTS</button>
         <button data-act="chronicle">CHRONICLE</button>
         <button data-act="backup">SAVE CODE</button>
@@ -475,6 +495,38 @@ export class CareerUI {
     this.bind();
   }
 
+  /** The hand-authored missions: fly any of them, any time, as a career sortie. */
+  private showSetPieces(): void {
+    const d = this.dynasty!;
+    const rows = SET_PIECES.filter(sp => !sp.requiresUnlock || hasUnlock(d, sp.requiresUnlock)).map(sp => `
+      <div class="shop-item ${setPieceDone(d, sp.id) ? 'owned' : ''}">
+        <div class="shop-info">
+          <div class="shop-name">${sp.title} <small>· ${sp.theater}, ${sp.conditions.time}</small></div>
+          <div class="shop-desc">${sp.tagline}</div>
+        </div>
+        <div class="shop-buy">
+          ${setPieceDone(d, sp.id) ? '<span class="shop-owned">FLOWN ✔</span>' : ''}
+          <button data-setpiece="${sp.id}">BRIEF</button>
+        </div>
+      </div>`).join('');
+    this.root.innerHTML = `
+      <h2 class="career-h">SET PIECES</h2>
+      <p class="career-sub">Scripted sorties with their own rules and objectives. Each counts as a career
+        mission — the first clean run of each is worth +${FIRST_COMPLETION_LEGACY} legacy, bonus objectives +${BONUS_OBJECTIVE_LEGACY} apiece.</p>
+      <div class="shop-list">${rows}</div>
+      <div class="career-actions"><button data-act="home">BACK</button></div>`;
+    this.root.querySelectorAll<HTMLButtonElement>('button[data-setpiece]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const sp = SET_PIECES.find(x => x.id === btn.dataset.setpiece);
+        const p = activePilot(d, this.era);
+        if (!sp || !p) return;
+        this.pendingMission = buildSetPiece(sp, p, d, getCampaign(this.era, p.side));
+        this.renderBriefing();
+      });
+    });
+    this.bind();
+  }
+
   private showBriefing(): void {
     const d = this.dynasty!;
     const p = activePilot(d, this.era)!;
@@ -497,10 +549,15 @@ export class CareerUI {
       ? `<div class="mount-pick">${mounts.map(s =>
           `<button data-mount="${s.id}" class="${s.id === current.id ? 'active' : ''}">${s.name}</button>`).join('')}</div>`
       : '';
+    const objectives = mission.script
+      ? `<ul class="objective-list">${mission.script.objectives.map(o =>
+          `<li class="${o.optional ? 'bonus' : ''}">${o.label}${o.optional ? ' <small>(bonus)</small>' : isConstraint(o) ? ' <small>(throughout)</small>' : ''}</li>`).join('')}</ul>`
+      : '';
     this.root.innerHTML = `
       <h2 class="career-h">${mission.title}</h2>
       <div class="briefing">
         <p>${mission.briefing}</p>
+        ${objectives}
         ${wingLine}
         <p class="briefing-meta">${rankOf(p)} ${p.firstName} ${d.surname} · ${p.squadron} ·
           mount: ${current.name}</p>
@@ -529,6 +586,7 @@ export class CareerUI {
         else if (act === 'chronicle') this.showChronicle();
         else if (act === 'backup') this.showBackup();
         else if (act === 'fly') this.showBriefing();
+        else if (act === 'setpieces') this.showSetPieces();
         else if (act === 'takeoff' && this.pendingMission) {
           const p = activePilot(this.dynasty!, this.era)!;
           this.opts.onFly(this.pendingMission, selectedMount(p.side));

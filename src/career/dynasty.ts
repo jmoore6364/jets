@@ -54,6 +54,8 @@ export interface Dynasty {
   unlocks: string[];
   chronicle?: ChronicleEntry[];
   warsWon?: number;
+  /** Set-piece missions the family has flown to completion (ids). */
+  setPiecesDone?: string[];
 }
 
 const CHRONICLE_CAP = 250;

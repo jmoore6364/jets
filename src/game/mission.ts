@@ -8,8 +8,10 @@ import type { Side, PilotRecord, Dynasty } from '../career/dynasty';
 import { formatDate, wwiFounderAce } from '../career/dynasty';
 import { pickWingman, warStatusLine, type Campaign } from '../career/campaign';
 import { randomConditions, type Theater, type Conditions } from '../world/terrain';
+import type { MissionScript } from './objectives';
+import type { SetPiece } from '../era/modern/setpieces';
 
-export type MissionType = 'patrol' | 'balloon' | 'escort' | 'intercept' | 'strike' | 'sead' | 'convoy' | 'strafe';
+export type MissionType = 'patrol' | 'balloon' | 'escort' | 'intercept' | 'strike' | 'sead' | 'convoy' | 'strafe' | 'setpiece';
 
 export interface Mission {
   era: Era;
@@ -36,6 +38,10 @@ export interface Mission {
   wingman2?: { name: string; skill: number; kills: number };
   /** Campaign: the enemy ace is airborne in this sector. */
   ace?: { name: string; kills: number };
+  /** Set-piece missions: the hand-authored script the session plays out. */
+  script?: MissionScript;
+  /** Which set piece this is, for first-completion bookkeeping. */
+  setPieceId?: string;
 }
 
 const WWI_SECTORS = {
@@ -256,6 +262,44 @@ export function generateMission(
       m.briefing += m.era === 'wwi'
         ? ` One more thing: ${campaign.ace.name} hunts this sector — ${campaign.ace.kills} of ours went down to him. You'll know the aircraft when you see it.`
         : ` Intel flags ${campaign.ace.name} airborne in the sector — ${campaign.ace.kills} allied losses to his name. Watch for the red-finned aircraft.`;
+    }
+  }
+  return m;
+}
+
+/**
+ * A hand-authored set piece as a flyable Mission. Fixed place, sky and
+ * script; the campaign still supplies the wingmen (when the script allows
+ * them) and the heritage, so it is the same war as every other sortie.
+ */
+export function buildSetPiece(
+  sp: SetPiece,
+  pilot: PilotRecord,
+  dynasty: Dynasty | null = null,
+  campaign: Campaign | null = null
+): Mission {
+  const ace = dynasty ? wwiFounderAce(dynasty) : null;
+  const m: Mission = {
+    era: pilot.era,
+    type: 'setpiece',
+    title: sp.title,
+    briefing: sp.briefing.replace('{date}', formatDate(pilot.dateISO)),
+    side: pilot.side,
+    theater: sp.theater,
+    conditions: { ...sp.conditions },
+    zone: { ...sp.zone },
+    enemyCount: 0,
+    script: sp.script,
+    setPieceId: sp.id,
+    heritage: ace && dynasty ? { name: `${ace.firstName} ${dynasty.surname}`, victories: ace.victories } : undefined
+  };
+  if (campaign && sp.script.rules.wingmen !== false) {
+    const wm = pickWingman(campaign);
+    if (wm) m.wingman = { name: wm.name, skill: wm.skill, kills: wm.kills };
+    const others = campaign.roster.filter(p => p.status === 'active' && p.name !== wm?.name);
+    if (wm && others.length >= 4) {
+      const w2 = others[Math.floor(Math.random() * others.length)];
+      m.wingman2 = { name: w2.name, skill: w2.skill, kills: w2.kills };
     }
   }
   return m;

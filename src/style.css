@@ -371,3 +371,13 @@ body.touch .rotate-hint { display: none; }
 
 /* ---------- Campaign war map ---------- */
 .war-map { width: 100%; height: auto; border: 1px solid rgba(232,217,176,0.25); border-radius: 4px; margin-top: 0.7rem; display: block; }
+
+/* Set-piece objective sheets (briefing + debrief) */
+.objective-list { margin: 0.8rem 0 0; padding-left: 1.2rem; color: #e6dcc0; font-size: 0.9rem; line-height: 1.5; }
+.objective-list li.bonus { color: #b8ad8c; }
+.objective-list small { color: #a89a78; }
+.obj { font-family: Consolas, Menlo, monospace; font-size: 0.9rem; }
+.obj-done { color: #a8dc90; }
+.obj-failed { color: #e8a08a; }
+.obj-pending { color: #a89a78; }
+.shop-buy { display: flex; align-items: center; gap: 0.6rem; }
