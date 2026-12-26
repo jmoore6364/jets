@@ -6,6 +6,7 @@ import { MainMenu } from './ui/menu';
 import { CareerUI } from './ui/career';
 import { isTouchDevice } from './ui/touch';
 import { viewportSize, onViewportChange } from './engine/viewport';
+import { applyUiScale } from './engine/uiScale';
 import { AudioEngine } from './engine/audio';
 
 const canvas = document.getElementById('scene') as HTMLCanvasElement;
@@ -18,6 +19,8 @@ if (isTouchDevice()) {
   hint.textContent = '↻ Rotate to landscape for the best cockpit';
   document.body.appendChild(hint);
 }
+
+applyUiScale();
 
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
@@ -86,6 +89,8 @@ function endSession(): void {
 
 onViewportChange(() => {
   const { w, h } = viewportSize();
+  applyUiScale();
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2)); // browser zoom or a new monitor
   renderer.setSize(w, h);
   session?.resize(w, h);
 });

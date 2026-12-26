@@ -1,5 +1,9 @@
 * { margin: 0; padding: 0; box-sizing: border-box; }
 
+/* --ui-scale comes from src/engine/uiScale.ts: sizes in rem, or in px through
+   calc(), grow with the window. Hairline borders stay in plain px. */
+html { --ui-scale: 1; font-size: calc(100% * var(--ui-scale)); }
+
 html, body {
   width: 100%; height: 100%; overflow: hidden; background: #0a0e14;
   overscroll-behavior: none;
@@ -30,7 +34,7 @@ body.in-menu #scene { filter: brightness(0.35); }
   -webkit-overflow-scrolling: touch;
   overscroll-behavior: contain;
   touch-action: pan-y;
-  gap: 1.4rem;
+  gap: 0.85rem;
   padding: 1.2rem 0.8rem;
   background: radial-gradient(ellipse at center, rgba(10,16,28,0.55), rgba(4,7,12,0.92));
   color: #dfe6ee;
@@ -40,15 +44,16 @@ body.in-menu #scene { filter: brightness(0.35); }
 .menu::before, .menu::after { content: ''; flex: 0 0 0; }
 .menu::before { margin-bottom: auto; }
 .menu::after { margin-top: auto; }
+.menu:has(.build-stamp)::after { margin-top: 0; }
 .menu h1 {
   font-size: clamp(2.4rem, 7vw, 4.6rem);
   letter-spacing: 0.35em; font-weight: 200;
   text-shadow: 0 0 24px rgba(120,180,255,0.4);
 }
-.menu .tagline { letter-spacing: 0.3em; font-size: 0.75rem; color: #8fa3bd; }
+.menu .tagline { letter-spacing: 0.3em; font-size: 0.8rem; color: #8fa3bd; }
 .eras { display: flex; gap: 2.5rem; flex-wrap: wrap; justify-content: center; }
 .era {
-  padding: 1.4rem 1.8rem; min-width: 300px;
+  padding: 1.1rem 1.8rem; min-width: 18.75rem;
   border: 1px solid rgba(255,255,255,0.14); border-radius: 6px;
   background: rgba(255,255,255,0.03);
 }
@@ -56,7 +61,7 @@ body.in-menu #scene { filter: brightness(0.35); }
 .era-wwi h2 { color: #d8b46a; }
 .era-modern h2 { color: #7ec8ff; }
 .era button {
-  display: block; width: 100%; margin: 0.45rem 0; padding: 0.65rem 1rem;
+  display: block; width: 100%; margin: 0.35rem 0; padding: 0.65rem 1rem;
   background: rgba(255,255,255,0.06); color: #e8eef5;
   border: 1px solid rgba(255,255,255,0.22); border-radius: 4px;
   font-family: inherit; font-size: 0.8rem; letter-spacing: 0.12em;
@@ -65,17 +70,18 @@ body.in-menu #scene { filter: brightness(0.35); }
 .era button:hover:not(:disabled) { background: rgba(130,190,255,0.18); border-color: #7ec8ff; }
 .era-wwi button:hover:not(:disabled) { background: rgba(216,180,106,0.18); border-color: #d8b46a; }
 .era button.locked { opacity: 0.35; cursor: default; font-style: italic; }
-.controls-hint { font-size: 0.7rem; color: #6b7a8d; letter-spacing: 0.08em; }
+.controls-hint { max-width: 76rem; text-wrap: balance; font-size: 0.78rem; line-height: 1.5; color: #8b9bb0; letter-spacing: 0.08em; }
 .settings-row { display: flex; gap: 0.8rem; flex-wrap: wrap; justify-content: center; }
 .handling-btn {
   padding: 0.5rem 1.2rem; background: rgba(255,255,255,0.05); color: #aebdd0;
   border: 1px solid rgba(255,255,255,0.25); border-radius: 4px;
-  font-family: inherit; font-size: 0.72rem; letter-spacing: 0.1em; cursor: pointer;
+  font-family: inherit; font-size: 0.8rem; letter-spacing: 0.08em; cursor: pointer;
 }
 .handling-btn b { color: #7ec8ff; }
-.handling-btn small { color: #5a6878; }
+.handling-btn small { color: #8494a6; font-size: 0.75rem; }
 .handling-btn:hover { background: rgba(130,190,255,0.15); }
-.build-stamp { position: absolute; bottom: 8px; right: 12px; font-size: 0.6rem; color: #45505e; }
+/* In the flow, so it never sits on top of a menu tall enough to scroll. */
+.build-stamp { margin-top: auto; margin-bottom: -0.85rem; align-self: flex-end; font-size: 0.75rem; color: #6b7a8d; }
 
 /* ---------- Career screens ---------- */
 .career { font-family: Georgia, 'Times New Roman', serif; }
@@ -106,7 +112,7 @@ body.in-menu #scene { filter: brightness(0.35); }
 }
 .briefing {
   max-width: 36rem; text-align: left; line-height: 1.65; color: #d9cba4;
-  border-left: 3px solid rgba(232,182,74,0.5); padding-left: 1.2rem; font-size: 1rem;
+  border-left: 0.19rem solid rgba(232,182,74,0.5); padding-left: 1.2rem; font-size: 1rem;
 }
 .briefing-meta { color: #a89a78; font-size: 0.85rem; margin-top: 0.8rem; }
 .debrief { max-width: 34rem; line-height: 1.7; color: #d9cba4; font-size: 1.05rem; }
@@ -128,7 +134,7 @@ body.in-menu #scene { filter: brightness(0.35); }
   font-size: 1rem; text-align: center; width: 16rem;
 }
 .side-pick { display: flex; gap: 1rem; flex-wrap: wrap; justify-content: center; }
-.side-btn small { color: #a89a78; letter-spacing: 0.05em; }
+.side-btn small { color: #a89a78; font-size: 0.75rem; letter-spacing: 0.05em; }
 .era button.career-btn { border-color: rgba(216,180,106,0.7); color: #ffd98a; font-style: normal; }
 
 /* ---------- Campaign war panel ---------- */
@@ -138,13 +144,13 @@ body.in-menu #scene { filter: brightness(0.35); }
 }
 .war-line { color: #d9cba4; font-size: 0.92rem; font-style: italic; }
 .front-bar {
-  position: relative; height: 10px; margin-top: 0.7rem; border-radius: 5px;
+  position: relative; height: 0.625rem; margin-top: 0.7rem; border-radius: 0.3rem;
   background: linear-gradient(90deg, rgba(200,60,40,0.35), rgba(120,110,80,0.25), rgba(90,180,90,0.35));
   border: 1px solid rgba(232,217,176,0.25); overflow: hidden;
 }
 .front-fill { position: absolute; top: 0; bottom: 0; left: 0; background: rgba(232,182,74,0.45); }
 .front-mid { position: absolute; top: -2px; bottom: -2px; left: 50%; width: 1px; background: rgba(232,217,176,0.5); }
-.war-meta { display: flex; justify-content: space-between; margin-top: 0.35rem; color: #a89a78; font-size: 0.72rem; letter-spacing: 0.1em; }
+.war-meta { display: flex; justify-content: space-between; margin-top: 0.35rem; color: #a89a78; font-size: 0.78rem; letter-spacing: 0.1em; }
 .roster { margin-top: 0.7rem; display: flex; flex-wrap: wrap; gap: 0.35rem; justify-content: center; }
 .roster-pilot {
   border: 1px solid rgba(232,217,176,0.3); border-radius: 3px; padding: 0.1rem 0.5rem;
@@ -245,7 +251,8 @@ body.in-menu #scene { filter: brightness(0.35); }
 .warn { color: #ff5544; font-weight: bold; text-shadow: 0 0 8px rgba(255,60,40,0.8); }
 
 .kill-toast {
-  position: absolute; top: 26%; left: 50%; transform: translateX(-50%);
+  position: absolute; z-index: 1; top: 26%; left: 50%; transform: translateX(-50%);
+  width: max-content; max-width: 92vw; text-align: center;
   font: 600 1.6rem 'Consolas', 'Menlo', monospace; letter-spacing: 0.18em;
   color: #b8ffcc; text-shadow: 0 0 14px rgba(80,255,130,0.8);
   animation: toast-pop 0.25s ease-out;
@@ -257,7 +264,8 @@ body.in-menu #scene { filter: brightness(0.35); }
 }
 
 .crash-banner {
-  position: absolute; top: 38%; left: 50%; transform: translate(-50%, -50%);
+  position: absolute; z-index: 1; top: 38%; left: 50%; transform: translate(-50%, -50%);
+  width: max-content; max-width: 92vw; text-align: center;
   font-size: 1.5rem; letter-spacing: 0.15em; color: #ff6655;
   background: rgba(10,5,5,0.75); padding: 1rem 2.2rem; border: 1px solid #ff6655;
   font-family: inherit; cursor: pointer;
@@ -273,25 +281,25 @@ body.in-menu #scene { filter: brightness(0.35); }
   touch-action: none;
 }
 .tstick-base {
-  position: absolute; display: none; width: 120px; height: 120px;
-  border: 2px solid rgba(255,255,255,0.35); border-radius: 50%;
+  position: absolute; display: none; width: calc(120px * var(--ui-scale)); height: calc(120px * var(--ui-scale));
+  border: calc(2px * var(--ui-scale)) solid rgba(255,255,255,0.35); border-radius: 50%;
   background: rgba(255,255,255,0.05); pointer-events: none;
 }
 .tstick-knob {
-  position: absolute; display: none; width: 52px; height: 52px;
+  position: absolute; display: none; width: calc(52px * var(--ui-scale)); height: calc(52px * var(--ui-scale));
   border-radius: 50%; background: rgba(160,210,255,0.35);
   border: 1.5px solid rgba(220,240,255,0.7); pointer-events: none;
 }
 
 .tthrottle {
-  position: absolute; left: calc(12px + env(safe-area-inset-left));
-  bottom: 14%; height: 42%; width: 46px;
-  border: 1.5px solid rgba(255,255,255,0.4); border-radius: 23px;
+  position: absolute; left: calc(calc(12px * var(--ui-scale)) + env(safe-area-inset-left));
+  bottom: 14%; height: 42%; width: calc(46px * var(--ui-scale));
+  border: 1.5px solid rgba(255,255,255,0.4); border-radius: calc(23px * var(--ui-scale));
   background: rgba(0,0,0,0.3); overflow: hidden; touch-action: none;
 }
 .tthrottle span {
-  position: absolute; top: 8px; left: 0; right: 0; text-align: center;
-  color: rgba(255,255,255,0.7); font: 600 10px system-ui, sans-serif;
+  position: absolute; top: calc(8px * var(--ui-scale)); left: 0; right: 0; text-align: center;
+  color: rgba(255,255,255,0.7); font: 600 calc(10px * var(--ui-scale)) system-ui, sans-serif;
   pointer-events: none;
 }
 .tthrottle-fill {
@@ -303,30 +311,30 @@ body.in-menu #scene { filter: brightness(0.35); }
 .tbtn {
   position: absolute; border-radius: 50%;
   border: 1.5px solid rgba(255,255,255,0.5); background: rgba(0,0,0,0.35);
-  color: #fff; font: 600 13px system-ui, sans-serif;
+  color: #fff; font: 600 calc(13px * var(--ui-scale)) system-ui, sans-serif;
   display: flex; align-items: center; justify-content: center;
   touch-action: none;
 }
 .tbtn.active { background: rgba(120,200,255,0.5); }
 .tfire {
-  width: 78px; height: 78px; font-size: 15px;
-  left: calc(74px + env(safe-area-inset-left)); bottom: 15%;
+  width: calc(78px * var(--ui-scale)); height: calc(78px * var(--ui-scale)); font-size: calc(15px * var(--ui-scale));
+  left: calc(calc(74px * var(--ui-scale)) + env(safe-area-inset-left)); bottom: 15%;
   border-color: rgba(255,120,90,0.75); color: #ffb3a0;
 }
 .tfire.active { background: rgba(255,110,70,0.5); }
-.tab { width: 50px; height: 50px; left: calc(84px + env(safe-area-inset-left)); bottom: calc(15% + 96px); }
-.tbrk { width: 50px; height: 50px; left: calc(84px + env(safe-area-inset-left)); bottom: calc(15% + 156px); }
-.twpn { width: 50px; height: 50px; left: calc(150px + env(safe-area-inset-left)); bottom: calc(15% + 96px); }
-.tflr { width: 50px; height: 50px; left: calc(150px + env(safe-area-inset-left)); bottom: calc(15% + 156px); border-color: rgba(255,210,120,0.7); color: #ffd98a; }
-.tlck { width: 50px; height: 50px; left: calc(210px + env(safe-area-inset-left)); bottom: calc(15% + 96px); }
-.twm { width: 50px; height: 50px; left: calc(210px + env(safe-area-inset-left)); bottom: calc(15% + 156px); border-color: rgba(140,220,140,0.7); color: #b8e6a0; }
-.tmenu { width: 42px; height: 42px; left: calc(12px + env(safe-area-inset-left)); top: calc(10px + env(safe-area-inset-top)); font-size: 18px; }
-.tcam { width: 42px; height: 42px; left: calc(62px + env(safe-area-inset-left)); top: calc(10px + env(safe-area-inset-top)); font-size: 11px; }
+.tab { width: calc(50px * var(--ui-scale)); height: calc(50px * var(--ui-scale)); left: calc(calc(84px * var(--ui-scale)) + env(safe-area-inset-left)); bottom: calc(15% + calc(96px * var(--ui-scale))); }
+.tbrk { width: calc(50px * var(--ui-scale)); height: calc(50px * var(--ui-scale)); left: calc(calc(84px * var(--ui-scale)) + env(safe-area-inset-left)); bottom: calc(15% + calc(156px * var(--ui-scale))); }
+.twpn { width: calc(50px * var(--ui-scale)); height: calc(50px * var(--ui-scale)); left: calc(calc(150px * var(--ui-scale)) + env(safe-area-inset-left)); bottom: calc(15% + calc(96px * var(--ui-scale))); }
+.tflr { width: calc(50px * var(--ui-scale)); height: calc(50px * var(--ui-scale)); left: calc(calc(150px * var(--ui-scale)) + env(safe-area-inset-left)); bottom: calc(15% + calc(156px * var(--ui-scale))); border-color: rgba(255,210,120,0.7); color: #ffd98a; }
+.tlck { width: calc(50px * var(--ui-scale)); height: calc(50px * var(--ui-scale)); left: calc(calc(210px * var(--ui-scale)) + env(safe-area-inset-left)); bottom: calc(15% + calc(96px * var(--ui-scale))); }
+.twm { width: calc(50px * var(--ui-scale)); height: calc(50px * var(--ui-scale)); left: calc(calc(210px * var(--ui-scale)) + env(safe-area-inset-left)); bottom: calc(15% + calc(156px * var(--ui-scale))); border-color: rgba(140,220,140,0.7); color: #b8e6a0; }
+.tmenu { width: calc(42px * var(--ui-scale)); height: calc(42px * var(--ui-scale)); left: calc(calc(12px * var(--ui-scale)) + env(safe-area-inset-left)); top: calc(calc(10px * var(--ui-scale)) + env(safe-area-inset-top)); font-size: calc(18px * var(--ui-scale)); }
+.tcam { width: calc(42px * var(--ui-scale)); height: calc(42px * var(--ui-scale)); left: calc(calc(62px * var(--ui-scale)) + env(safe-area-inset-left)); top: calc(calc(10px * var(--ui-scale)) + env(safe-area-inset-top)); font-size: calc(11px * var(--ui-scale)); }
 
 /* ---------- Small screens ---------- */
 @media (max-width: 760px) {
   .eras { gap: 1rem; }
-  .era { min-width: 240px; padding: 1rem 1.2rem; }
+  .era { min-width: 15rem; padding: 1rem 1.2rem; }
   .menu h1 { letter-spacing: 0.2em; }
   .menu { gap: 0.9rem; }
   .controls-hint { padding: 0 1rem; }
@@ -346,7 +354,7 @@ body.touch .rotate-hint { display: none; }
 .save-code {
   width: 100%; max-width: 36rem; height: 5.5rem; resize: none;
   background: rgba(0,0,0,0.45); color: #cbbc94; border: 1px solid rgba(232,217,176,0.35);
-  border-radius: 4px; padding: 0.6rem; font: 0.68rem/1.4 Consolas, Menlo, monospace;
+  border-radius: 4px; padding: 0.6rem; font: 0.78rem/1.4 Consolas, Menlo, monospace;
   word-break: break-all;
 }
 .save-msg { font-size: 0.85rem; min-height: 1.2rem; }
@@ -355,18 +363,26 @@ body.touch .rotate-hint { display: none; }
 
 /* ---------- Radio chatter ---------- */
 .radio-box {
-  position: absolute; left: 176px; bottom: 26px; max-width: 46ch;
-  display: flex; flex-direction: column; gap: 3px; pointer-events: none;
+  /* right of the radar and RWR scopes, whose size is set in hud.ts */
+  --scope: min(calc(132px * var(--ui-scale)), 24vh);
+  position: absolute; bottom: calc(26px * var(--ui-scale));
+  left: calc(62px * var(--ui-scale) + 2 * var(--scope));
+  display: flex; flex-direction: column; gap: 0.2rem; pointer-events: none;
   text-align: left;
 }
 .radio-line {
-  font: 13px Consolas, Menlo, monospace; color: #a8e8b8;
+  max-width: 46ch;
+  font: 0.82rem Consolas, Menlo, monospace; color: #a8e8b8;
   text-shadow: 0 0 6px rgba(60,255,110,0.4);
   transition: opacity 0.8s;
 }
 .radio-box.wwi .radio-line {
-  font-family: Georgia, serif; color: #e8d9b0; text-shadow: 0 1px 3px rgba(0,0,0,0.7);
+  font-family: Georgia, serif; color: #e8d9b0; text-shadow: 0 0 0.3em rgba(0,0,0,0.9), 0 0.08em 0.15em rgba(0,0,0,0.8);
 }
+/* The Great War panel fills the bottom of the screen: chatter goes top left,
+   except on touch devices, where the menu and camera buttons sit there. */
+.radio-box.wwi { left: calc(176px * var(--ui-scale)); }
+body:not(.touch) .radio-box.wwi { left: 1.5rem; top: 1.2rem; bottom: auto; }
 .radio-line.fade { opacity: 0; }
 
 /* ---------- Campaign war map ---------- */
@@ -386,9 +402,9 @@ body.touch .rotate-hint { display: none; }
 .shop-section { color: #c9b98f; font-size: 0.8rem; letter-spacing: 0.22em; margin: 1.2rem 0 0.5rem; font-weight: normal; }
 .shop-blocked { color: #d9a08a; }
 .archive-head { display: flex; align-items: center; gap: 1rem; justify-content: center; }
-.archive-emblem { width: 72px; height: 72px; flex: none; }
-.archive-list { display: flex; flex-direction: column; gap: 0.5rem; width: min(680px, 92vw); margin: 0 auto; }
-.archive-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 0.9rem; width: min(680px, 92vw); margin: 0 auto; }
+.archive-emblem { width: 4.5rem; height: 4.5rem; flex: none; }
+.archive-list { display: flex; flex-direction: column; gap: 0.5rem; width: min(42.5rem, 92vw); margin: 0 auto; }
+.archive-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr)); gap: 0.9rem; width: min(42.5rem, 92vw); margin: 0 auto; }
 .archive-card { border: 1px solid rgba(232,182,74,0.25); background: rgba(20,16,10,0.55); padding: 0.7rem 0.9rem; text-align: left; }
 .archive-card.locked { border-style: dashed; opacity: 0.7; }
 .archive-title, .archive-title-btn { color: #f0e2c4; font-family: Georgia, serif; font-size: 1rem; }
@@ -403,7 +419,7 @@ body.touch .rotate-hint { display: none; }
 }
 .letter-body p { margin: 0 0 0.8rem; }
 .letter-body p:last-child { margin-bottom: 0; }
-.photo-print { display: block; width: 100%; height: auto; border: 7px solid #efe6d0; box-shadow: 0 2px 10px rgba(0,0,0,0.55); box-sizing: border-box; }
+.photo-print { display: block; width: 100%; height: auto; border: 0.44rem solid #efe6d0; box-shadow: 0 2px 10px rgba(0,0,0,0.55); box-sizing: border-box; }
 .archive-card.photo:nth-child(odd) .photo-print { transform: rotate(-0.8deg); }
 .archive-card.photo:nth-child(even) .photo-print { transform: rotate(0.6deg); }
 .photo-blank { aspect-ratio: 3 / 2; background: repeating-linear-gradient(45deg, rgba(232,182,74,0.06) 0 8px, transparent 8px 16px); border: 1px dashed rgba(232,182,74,0.25); }

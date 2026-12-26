@@ -105,7 +105,11 @@ function age(c: CanvasRenderingContext2D, w: number, h: number, r: () => number)
 export function drawPhoto(canvas: HTMLCanvasElement, scene: PhotoScene, wings: 2 | 3, seed: number): void {
   const c = canvas.getContext('2d');
   if (!c) return;
-  const w = canvas.width, h = canvas.height;
+  // Drawn in a 360-wide frame whatever the backing resolution, so a print
+  // stays sharp when it is shown large.
+  const k = canvas.width / 360;
+  c.setTransform(k, 0, 0, k, 0, 0);
+  const w = 360, h = canvas.height / k;
   const r = rng(seed * 0.9 + 0.05);
   c.clearRect(0, 0, w, h);
 

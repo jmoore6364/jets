@@ -9,6 +9,7 @@ import { isTouchDevice } from './touch';
 import { getHandling, setHandling } from '../game/handling';
 import { getDifficulty, setDifficulty, type Difficulty } from '../game/difficulty';
 import { getSkirmishOptions, setSkirmishOptions } from '../game/skirmish';
+import { getUiSize, setUiSize, type UiSize } from '../engine/uiScale';
 import { UNLOCK_FOR } from '../game/mount';
 import { loadDynasty } from '../career/dynasty';
 import { hasUnlock } from '../career/legacyShop';
@@ -39,6 +40,7 @@ export class MainMenu {
         <button class="handling-btn difficulty-btn"></button>
         <button class="handling-btn skirmish-count-btn"></button>
         <button class="handling-btn skirmish-foe-btn"></button>
+        <button class="handling-btn ui-size-btn"></button>
       </div>
       <p class="controls-hint">${isTouchDevice()
         ? 'Right thumb: stick · Left edge: throttle · FIRE / AB / BRK buttons · ☰ menu · a bandit patrols each map'
@@ -115,6 +117,17 @@ export class MainMenu {
       o.foe = o.foe === 'mixed' ? 'mig29' : o.foe === 'mig29' ? 'su27' : 'mixed';
       setSkirmishOptions(o);
       renderSkirmish();
+    });
+
+    const sizeBtn = this.root.querySelector('.ui-size-btn') as HTMLButtonElement;
+    const renderSize = () => {
+      sizeBtn.innerHTML = `TEXT SIZE: <b>${getUiSize().toUpperCase()}</b> <small>(click to change)</small>`;
+    };
+    renderSize();
+    sizeBtn.addEventListener('click', () => {
+      const order: UiSize[] = ['normal', 'large', 'small'];
+      setUiSize(order[(order.indexOf(getUiSize()) + 1) % order.length]);
+      renderSize();
     });
 
     container.appendChild(this.root);

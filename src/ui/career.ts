@@ -247,7 +247,10 @@ export class CareerUI {
     const canvas = this.root.querySelector('.war-map') as HTMLCanvasElement | null;
     if (!canvas) return;
     const ctx = canvas.getContext('2d')!;
-    const w = canvas.width, h = canvas.height;
+    // Drawn in 520x190 units at 3x resolution: sharp on large windows.
+    const k = canvas.width / 520;
+    ctx.setTransform(k, 0, 0, k, 0, 0);
+    const w = 520, h = canvas.height / k;
     const wwi = this.era === 'wwi';
 
     // Ground
@@ -296,7 +299,7 @@ export class CareerUI {
     const sectors = wwi
       ? (c.side === 'central' ? ['Ypres', 'Messines', 'the Scarpe'] : ['Arras', 'Cambrai', 'Lens'])
       : ['Red Canyon', 'Sector Bravo', 'the Rift'];
-    ctx.font = '10px Georgia, serif';
+    ctx.font = '13px Georgia, serif';
     ctx.fillStyle = 'rgba(240,226,196,0.55)';
     sectors.forEach((s, i) => {
       ctx.fillText(s, w * 0.12 + i * w * 0.3, h * (0.2 + (i % 2) * 0.55));
@@ -305,15 +308,15 @@ export class CareerUI {
     // Home plate, friendly edge
     ctx.fillStyle = '#b8e6a0';
     ctx.fillRect(w - 26, h / 2 - 3, 14, 6);
-    ctx.font = '9px Consolas, monospace';
-    ctx.fillText('HOME', w - 40, h / 2 + 16);
+    ctx.font = '12px Consolas, monospace';
+    ctx.fillText('HOME', w - 34, h / 2 + 16);
 
     // Their champion prowls the enemy side
     if (c.ace.alive) {
       ctx.fillStyle = '#ff8a70';
-      ctx.font = '13px Georgia, serif';
+      ctx.font = '16px Georgia, serif';
       ctx.fillText('✠', Math.max(14, lineX * 0.35), h * 0.32);
-      ctx.font = '9px Georgia, serif';
+      ctx.font = '12px Georgia, serif';
       ctx.fillText(c.ace.name.split(' ').pop() ?? '', Math.max(6, lineX * 0.35 - 12), h * 0.32 + 13);
     }
   }
@@ -334,7 +337,7 @@ export class CareerUI {
         <div class="war-line">${warStatusLine(c)}</div>
         ${aceLine}
         ${trophies}
-        <canvas class="war-map" width="520" height="190"></canvas>
+        <canvas class="war-map" width="1560" height="570"></canvas>
         <div class="war-meta">
           <span>THEIR GROUND</span>
           <span>${c.aircraft} aircraft · mission ${c.missionsFlown + 1}</span>
@@ -507,7 +510,7 @@ export class CareerUI {
       if (!e.unlocked) return `<div class="archive-card photo locked"><div class="photo-blank"></div>${sealed(e.hint)}</div>`;
       return `
         <div class="archive-card photo">
-          <canvas class="photo-print" width="360" height="240" data-scene="${e.item.scene}" data-id="${e.item.id}"></canvas>
+          <canvas class="photo-print" width="1080" height="720" data-scene="${e.item.scene}" data-id="${e.item.id}"></canvas>
           <div class="archive-title">${e.item.title}</div>
           <div class="photo-caption">${renderCaption(d, e.item)}</div>
         </div>`;
@@ -531,7 +534,7 @@ export class CareerUI {
     this.root.innerHTML = `
       <h2 class="career-h">THE ${d.surname.toUpperCase()} ARCHIVE</h2>
       <div class="archive-head">
-        ${hasUnlock(d, 'nose-art') ? '<canvas class="archive-emblem" width="96" height="96"></canvas>' : ''}
+        ${hasUnlock(d, 'nose-art') ? '<canvas class="archive-emblem" width="288" height="288"></canvas>' : ''}
         <p class="career-sub">What ${rankOf(founder)} ${founder.firstName} ${d.surname} left behind — ${founder.victories}
           ${founder.victories === 1 ? 'victory' : 'victories'} over the Western Front, ${founder.sorties} sorties${founder.status === 'kia' ? ', and he did not come home' : ''}.
           The trunk opens as the family flies in 2026: <b>${prog.open}</b> of <b>${prog.total}</b> items found.</p>

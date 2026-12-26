@@ -12,6 +12,7 @@
 import type { FlightBody } from '../engine/flight/flightBody';
 import type { InputManager } from '../engine/input';
 import { viewportSize } from '../engine/viewport';
+import { uiScale } from '../engine/uiScale';
 import { rwrCallout, type RwrContact } from '../engine/sensors/rwr';
 
 const MS_TO_KTS = 1.94384;
@@ -83,8 +84,12 @@ export interface CockpitHud {
 abstract class CanvasHud implements CockpitHud {
   protected canvas: HTMLCanvasElement;
   protected ctx: CanvasRenderingContext2D;
+  /** Drawing units: window size divided by the UI scale. */
   protected w = 0;
   protected h = 0;
+  protected scale = 1;
+  /** Device pixels per drawing unit: canvas shadows ignore the transform. */
+  protected shadowScale = 1;
   private crashEl: HTMLElement | null = null;
 
   constructor(protected container: HTMLElement, protected model: FlightBody, protected input: InputManager) {
@@ -98,16 +103,26 @@ abstract class CanvasHud implements CockpitHud {
   resize(): void {
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     const { w, h } = viewportSize();
-    this.w = w;
-    this.h = h;
+    this.scale = uiScale();
+    this.shadowScale = this.scale * dpr;
+    this.w = w / this.scale;
+    this.h = h / this.scale;
     this.canvas.style.width = `${w}px`;
     this.canvas.style.height = `${h}px`;
-    this.canvas.width = w * dpr;
-    this.canvas.height = h * dpr;
-    this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    this.canvas.width = Math.round(w * dpr);
+    this.canvas.height = Math.round(h * dpr);
+    this.ctx.setTransform(dpr * this.scale, 0, 0, dpr * this.scale, 0, 0);
   }
 
-  abstract update(aglM: number, cockpitMode: boolean, combat: CombatInfo): void;
+  update(aglM: number, cockpitMode: boolean, combat: CombatInfo): void {
+    // Projected points arrive in window pixels; the HUD draws in its own units.
+    const k = this.scale;
+    const local = <T extends { sx: number; sy: number }>(p: T | undefined): T | undefined =>
+      p && { ...p, sx: p.sx / k, sy: p.sy / k };
+    this.draw(aglM, cockpitMode, { ...combat, target: local(combat.target), ccip: local(combat.ccip) });
+  }
+
+  protected abstract draw(aglM: number, cockpitMode: boolean, combat: CombatInfo): void;
 
   showCrash(text = '✝ CRASHED — press R to fly again'): void {
     if (this.crashEl) return;
@@ -137,12 +152,12 @@ abstract class CanvasHud implements CockpitHud {
 const RWR_AMBER = 'rgba(255,210,80,0.95)';
 const RWR_RED = 'rgba(255,70,55,0.98)';
 const GREEN = 'rgba(80,255,130,0.95)';
-const GREEN_DIM = 'rgba(80,255,130,0.55)';
+const GREEN_DIM = 'rgba(80,255,130,0.75)';
 
 export class ModernHud extends CanvasHud {
   private maxG = 1;
 
-  update(aglM: number, cockpitMode: boolean, combat: CombatInfo): void {
+  protected draw(aglM: number, cockpitMode: boolean, combat: CombatInfo): void {
     const c = this.ctx;
     const s = this.model.sample;
     const { w, h } = this;
@@ -157,8 +172,8 @@ export class ModernHud extends CanvasHud {
     c.lineWidth = 1.6;
     c.font = '15px Consolas, Menlo, monospace';
     c.textBaseline = 'middle';
-    c.shadowColor = 'rgba(60,255,110,0.6)';
-    c.shadowBlur = 4;
+    c.shadowColor = 'rgba(0,40,14,0.85)'; // dark edge: a green glow vanishes against a bright sky
+    c.shadowBlur = 4 * this.shadowScale;
 
     const pitchDeg = s.pitchRad * R2D;
     const bankRad = s.bankRad;
@@ -213,11 +228,14 @@ export class ModernHud extends CanvasHud {
     const hdg = ((s.headingRad * R2D) + 360) % 360;
     const tapeY = Math.max(h * 0.075, 42); // keep labels clear of notches on short screens
     const pxPerHdgDeg = w * 0.016;
+    // Stop short of the kills/wingman block in the top right corner.
+    const tapeHalf = Math.min(w * 0.4, Math.max(w * 0.24, w / 2 - 270));
     c.textAlign = 'center';
     for (let d = -25; d <= 25; d++) {
       const hh = (Math.round(hdg) + d + 360) % 360;
       if (hh % 5 !== 0) continue;
       const diff = ((hh - hdg + 540) % 360) - 180;
+      if (Math.abs(diff) * pxPerHdgDeg > tapeHalf) continue;
       const xx = cx + diff * pxPerHdgDeg;
       c.beginPath();
       c.moveTo(xx, tapeY);
@@ -241,29 +259,34 @@ export class ModernHud extends CanvasHud {
     c.font = '19px Consolas, Menlo, monospace';
     c.fillText(String(Math.round(s.speedMs * MS_TO_KTS)), spdX - 8, boxY + 13);
     c.font = '14px Consolas, Menlo, monospace';
-    c.fillText(`M ${s.mach.toFixed(2)}`, spdX - 8, boxY + 42);
+    // The touch buttons reach 260 units in; on tablets and touch monitors the
+    // weapon column hangs clear of them. Phones have no room to spare.
+    const besideButtons = !!this.input.touch && w >= 1100;
+    const colX = besideButtons ? Math.max(spdX - 78, 272) : spdX - 8;
+    if (besideButtons) c.textAlign = 'left';
+    c.fillText(`M ${s.mach.toFixed(2)}`, colX, boxY + 42);
     const thr = Math.round(this.model.controls.throttle * 100);
-    c.fillText(`THR ${thr}${this.model.controls.afterburner ? ' AB' : ''}${this.model.controls.brake ? ' BRK' : ''}`, spdX - 8, boxY + 62);
+    c.fillText(`THR ${thr}${this.model.controls.afterburner ? ' AB' : ''}${this.model.controls.brake ? ' BRK' : ''}`, colX, boxY + 62);
     if (combat.weapon) {
       const wp = combat.weapon;
       const sel = wp.kind === 'gun' ? `GUN ${combat.ammo}` : `${wp.name} ×${wp.missiles}`;
       if (wp.kind === 'gun' && combat.ammo < 120) c.fillStyle = 'rgba(255,120,60,0.95)';
-      c.fillText(sel, spdX - 8, boxY + 82);
+      c.fillText(sel, colX, boxY + 82);
       c.fillStyle = GREEN;
       c.fillStyle = GREEN_DIM;
-      c.fillText(`FLR ${wp.flares}${wp.chaff !== undefined ? `  CHF ${wp.chaff}` : ''}`, spdX - 8, boxY + 102);
+      c.fillText(`FLR ${wp.flares}${wp.chaff !== undefined ? `  CHF ${wp.chaff}` : ''}`, colX, boxY + 102);
       c.fillStyle = GREEN;
       if ((wp.kind === 'msl' || wp.kind === 'bvr') && !wp.locked) {
-        c.fillText('NO LOCK', spdX - 8, boxY + 122);
+        c.fillText('NO LOCK', colX, boxY + 122);
       }
       if (wp.inFlight) {
         const bad = /TRASHED|NO LINK/.test(wp.inFlight);
         c.fillStyle = bad ? 'rgba(255,210,80,0.95)' : GREEN;
-        c.fillText(wp.inFlight, spdX - 8, boxY + 142);
+        c.fillText(wp.inFlight, colX, boxY + 142);
         c.fillStyle = GREEN;
       }
     } else {
-      c.fillText(`GUN ${combat.ammo}`, spdX - 8, boxY + 82);
+      c.fillText(`GUN ${combat.ammo}`, colX, boxY + 82);
     }
 
     // ---- Altitude (right box) ----
@@ -445,7 +468,7 @@ export class ModernHud extends CanvasHud {
         if (flash || !launch) {
           c.fillStyle = launch ? RWR_RED : RWR_AMBER;
           c.font = 'bold 16px Consolas, Menlo, monospace';
-          c.fillText(call, cx, cy + h * 0.115);
+          c.fillText(call, cx, cy + h * 0.215);
         }
       }
     }
@@ -454,7 +477,7 @@ export class ModernHud extends CanvasHud {
       if (flash) {
         c.fillStyle = 'rgba(255,60,50,0.95)';
         c.font = 'bold 24px Consolas, Menlo, monospace';
-        c.fillText('MISSILE', cx, cy + h * 0.16);
+        c.fillText('MISSILE', cx, cy + h * 0.258);
       }
       // red caret toward the inbound missile
       let dx = combat.threat.dirX, dy = -combat.threat.dirY;
@@ -516,7 +539,7 @@ export class ModernHud extends CanvasHud {
     c.moveTo(ox - 4, oy); c.lineTo(ox + 4, oy);
     c.moveTo(ox, oy - 4); c.lineTo(ox, oy + 4);
     c.stroke();
-    c.font = '10px Consolas, Menlo, monospace';
+    c.font = '12px Consolas, Menlo, monospace';
     c.textAlign = 'left';
     c.fillStyle = GREEN_DIM;
     c.fillText('RWR', ox - r, oy - r - 7);
@@ -564,7 +587,7 @@ export class ModernHud extends CanvasHud {
     c.strokeStyle = 'rgba(60,255,110,0.55)';
     c.fillStyle = GREEN_DIM;
     c.lineWidth = 1;
-    c.font = '10px Consolas, Menlo, monospace';
+    c.font = '12px Consolas, Menlo, monospace';
     c.strokeRect(x0, y0, size, size);
     // range rings at 10/20 km + center bearing line
     c.setLineDash([2, 4]);
@@ -598,7 +621,7 @@ export class ModernHud extends CanvasHud {
       c.fillText(`${(bug.rangeM / 1000).toFixed(1)} km`, x0 + 2, y1 + 10);
       if (bug.closureMs !== undefined) {
         const kts = Math.round(bug.closureMs * MS_TO_KTS);
-        c.fillText(`${kts >= 0 ? 'CLOSING' : 'OPENING'} ${Math.abs(kts)} kt`, x0 + 54, y1 + 10);
+        c.fillText(`${kts >= 0 ? 'CLOSING' : 'OPENING'} ${Math.abs(kts)} kt`, x0 + 58, y1 + 10);
       }
     }
     c.restore();
@@ -608,7 +631,7 @@ export class ModernHud extends CanvasHud {
 /* ================================= WWI ================================= */
 
 export class WwiCockpit extends CanvasHud {
-  update(aglM: number, cockpitMode: boolean, combat: CombatInfo): void {
+  protected draw(aglM: number, cockpitMode: boolean, combat: CombatInfo): void {
     const c = this.ctx;
     const s = this.model.sample;
     const { w, h } = this;
@@ -637,15 +660,21 @@ export class WwiCockpit extends CanvasHud {
         const m = combat.mission;
         c.font = '15px Georgia, serif';
         c.fillStyle = m.state === 'failed' ? '#ff7a5a' : m.state === 'complete' ? '#b8e6a0' : '#f0e2c4';
-        c.fillText(`${m.text} — ${(m.distanceM / 1000).toFixed(1)} km`, w / 2, 24);
+        this.skyText(`${m.text} — ${(m.distanceM / 1000).toFixed(1)} km`, w / 2, 24);
       }
       if (combat.approach) {
         const a = combat.approach;
         c.font = '14px Georgia, serif';
         c.fillStyle = Math.abs(a.dev) < 0.25 ? '#b8e6a0' : '#ffd98a';
-        c.fillText(`Glide: ${a.dev > 0.25 ? 'high' : a.dev < -0.25 ? 'LOW' : 'good'} · ${a.speed === 'ON SPD' ? 'speed good' : a.speed.toLowerCase()}`, w / 2, 44);
+        this.skyText(`Glide: ${a.dev > 0.25 ? 'high' : a.dev < -0.25 ? 'LOW' : 'good'} · ${a.speed === 'ON SPD' ? 'speed good' : a.speed.toLowerCase()}`, w / 2, 44);
       }
       this.drawBombsight(combat);
+      if (combat.weapon?.kind === 'bomb') {
+        c.textAlign = 'center';
+        c.font = '15px Georgia, serif';
+        c.fillStyle = combat.weapon.missiles > 0 ? '#f0e2c4' : '#a08a6a';
+        this.skyText(`Cooper bombs: ${combat.weapon.missiles} [F]`, w / 2, h - 56);
+      }
       this.victories(combat.kills);
       return;
     }
@@ -714,14 +743,14 @@ export class WwiCockpit extends CanvasHud {
       c.font = `${Math.max(13, h * 0.022)}px Georgia, serif`;
       c.fillStyle = m.state === 'failed' ? '#ff7a5a' : m.state === 'complete' ? '#b8e6a0' : '#f0e2c4';
       const km = (m.distanceM / 1000).toFixed(1);
-      c.fillText(`${m.text} — ${km} km`, w / 2, h * 0.05);
+      this.skyText(`${m.text} — ${km} km`, w / 2, h * 0.05);
     }
     if (combat.approach) {
       const a = combat.approach;
       c.textAlign = 'center';
       c.font = `${Math.max(12, h * 0.019)}px Georgia, serif`;
       c.fillStyle = Math.abs(a.dev) < 0.25 ? '#b8e6a0' : '#ffd98a';
-      c.fillText(`Glide: ${a.dev > 0.25 ? 'high' : a.dev < -0.25 ? 'LOW' : 'good'} · ${a.speed === 'ON SPD' ? 'speed good' : a.speed.toLowerCase()}`, w / 2, h * 0.05 + 22);
+      this.skyText(`Glide: ${a.dev > 0.25 ? 'high' : a.dev < -0.25 ? 'LOW' : 'good'} · ${a.speed === 'ON SPD' ? 'speed good' : a.speed.toLowerCase()}`, w / 2, h * 0.05 + 22);
     }
     this.drawBombsight(combat);
 
@@ -730,7 +759,7 @@ export class WwiCockpit extends CanvasHud {
       c.fillStyle = 'rgba(255,80,60,0.9)';
       c.font = 'bold 20px Georgia, serif';
       c.textAlign = 'center';
-      c.fillText('— STALL —', w / 2, h * 0.3);
+      this.skyText('— STALL —', w / 2, h * 0.3);
     }
     if (blipped) {
       c.fillStyle = '#ffd98a';
@@ -742,14 +771,15 @@ export class WwiCockpit extends CanvasHud {
       c.fillStyle = 'rgba(240,223,174,0.6)';
       c.font = '12px Georgia, serif';
       c.textAlign = 'center';
-      c.fillText('MOUSE FLY', w / 2, h - 8);
+      c.fillText('MOUSE FLY', w * 0.8, h * 0.98);
     }
 
     // ---- Ammo plate + damage state on the panel ----
     c.fillStyle = '#c9b98a';
-    c.font = `${Math.max(11, h * 0.016)}px Georgia, serif`;
+    c.font = `${Math.max(12, h * 0.019)}px Georgia, serif`;
     c.textAlign = 'center';
-    c.fillText(`ROUNDS ${combat.ammo}`, w * 0.5, h * 0.985);
+    const bombs = combat.weapon?.kind === 'bomb' ? `  ·  COOPER BOMBS ${combat.weapon.missiles} [F]` : '';
+    c.fillText(`ROUNDS ${combat.ammo}${bombs}`, w * 0.5, h * 0.98);
     if (combat.hpFrac < 1) {
       c.fillStyle = combat.hpFrac > 0.5 ? '#c9b98a' : '#ff7a5a';
       c.fillText(combat.hpFrac > 0.5 ? 'AIRFRAME HOLED' : 'BADLY SHOT UP', w * 0.5, h * 0.755);
@@ -757,14 +787,10 @@ export class WwiCockpit extends CanvasHud {
     this.victories(combat.kills);
   }
 
-  /** Cooper-bomb readout + a painted sight cross where the bomb will land. */
+  /** A painted sight cross where the bomb will land. */
   private drawBombsight(combat: CombatInfo): void {
     if (combat.weapon?.kind !== 'bomb') return;
     const c = this.ctx;
-    c.textAlign = 'center';
-    c.font = '15px Georgia, serif';
-    c.fillStyle = combat.weapon.missiles > 0 ? '#f0e2c4' : '#a08a6a';
-    c.fillText(`Cooper bombs: ${combat.weapon.missiles} [F]`, this.w / 2, this.h - 28);
     if (combat.ccip?.onScreen && combat.weapon.missiles > 0) {
       const { sx, sy } = combat.ccip;
       c.strokeStyle = 'rgba(240,223,174,0.9)';
@@ -778,6 +804,17 @@ export class WwiCockpit extends CanvasHud {
     }
   }
 
+  /** Dark edge for text painted straight onto the sky. */
+  private skyText(text: string, x: number, y: number): void {
+    const c = this.ctx;
+    c.save();
+    c.shadowColor = 'rgba(0,0,0,0.95)';
+    c.shadowBlur = 4 * this.shadowScale;
+    c.shadowOffsetY = this.shadowScale;
+    c.fillText(text, x, y);
+    c.restore();
+  }
+
   /** Victory tally, top right, Great War style. */
   private victories(kills: number): void {
     if (kills <= 0) return;
@@ -785,7 +822,7 @@ export class WwiCockpit extends CanvasHud {
     c.fillStyle = 'rgba(240,223,174,0.85)';
     c.font = '16px Georgia, serif';
     c.textAlign = 'right';
-    c.fillText(`VICTORIES  ${kills}`, this.w - 24, 30);
+    this.skyText(`VICTORIES  ${kills}`, this.w - 24, 30);
   }
 
   /** Brass-bezel gauge with a 270° sweep. */
@@ -815,8 +852,8 @@ export class WwiCockpit extends CanvasHud {
       c.stroke();
       c.fillText(String(v), x + c1 * r * 0.62, y + s1 * r * 0.62);
     }
-    c.font = `${Math.max(8, r * 0.17)}px Georgia, serif`;
-    c.fillText(label, x, y - r * 0.34);
+    c.font = `${Math.max(9, r * 0.18)}px Georgia, serif`;
+    c.fillText(label, x, y + r * 0.72); // below the numerals, clear of the scale
     // needle
     const av = a0 + sweep * Math.max(0, Math.min(1, (val - min) / (max - min)));
     c.strokeStyle = '#101010';
@@ -903,7 +940,7 @@ export class WwiCockpit extends CanvasHud {
     c.beginPath();
     c.arc(x + Math.cos(a) * r * 1.5, y - r * 0.9 + Math.sin(a) * r * 1.5, r * 0.15, 0, Math.PI * 2);
     c.fill();
-    c.font = `${Math.max(8, r * 0.17)}px Georgia, serif`;
+    c.font = `${Math.max(9, r * 0.2)}px Georgia, serif`;
     c.fillStyle = '#efe6cd';
     c.textAlign = 'center';
     c.fillText('SLIP', x, y + r * 1.05);
