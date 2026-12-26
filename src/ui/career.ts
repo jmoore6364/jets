@@ -11,11 +11,22 @@ import {
   applyMissionOutcome, rankOf, formatDate, dynastyLegacy, wwiFounderAce, logChronicle,
   type Dynasty, type Side, type Consequences
 } from '../career/dynasty';
-import { LEGACY_UNLOCKS, availableLegacy, buyUnlock, hasUnlock } from '../career/legacyShop';
-import { getCampaign, applyCampaignOutcome, warStatusLine, type Campaign } from '../career/campaign';
+import {
+  LEGACY_UNLOCKS, HERITAGE_UNLOCKS, availableLegacy, buyUnlock, hasUnlock, unlockBlocked,
+  founderOf, familyCallsign, noseArtTallies, type LegacyUnlock
+} from '../career/legacyShop';
+import {
+  archiveState, archiveProgress, renderLetter, renderCaption, founderSorties, sortieSeed
+} from '../career/archive';
+import { drawPhoto, drawEmblem, emblemColors } from './archiveCards';
+import { aircraftById } from '../era/registry';
+import { getCampaign, applyCampaignOutcome, warStatusLine, type Campaign, type CampaignDelta } from '../career/campaign';
 import { availableMounts, selectedMount, setMount } from '../game/mount';
 import { exportSave, importSave } from '../career/backup';
-import { generateMission, type Mission } from '../game/mission';
+import { generateMission, buildSetPiece, buildReplayMission, type Mission } from '../game/mission';
+import { SET_PIECES } from '../era/modern/setpieces';
+import { setPieceDone, scoreSetPiece, FIRST_COMPLETION_LEGACY, BONUS_OBJECTIVE_LEGACY } from '../career/setpieces';
+import { isConstraint } from '../game/objectives';
 import type { SessionResult } from '../game/flightSession';
 
 export function aircraftForSide(side: Side): AircraftSpec {
@@ -46,6 +57,7 @@ export class CareerUI {
   /** Entry point after a mission ends. */
   showDebrief(mission: Mission, result: SessionResult): void {
     const d = this.dynasty;
+    if (d && mission.replay) { this.showReplayDebrief(mission, result); return; }
     const p = d ? activePilot(d, this.era) : null;
     if (!d || !p) { this.showHome(); return; }
 
@@ -65,9 +77,12 @@ export class CareerUI {
       missionComplete: result.missionComplete === true
     });
 
-    // The war moves whether you made it back or not.
+    // The war moves whether you made it back or not — except on the
+    // training range, which is nobody's front line.
+    const training = !!result.training;
     const camp = getCampaign(this.era, p.side);
-    const delta = applyCampaignOutcome(camp, {
+    const quiet: CampaignDelta = { frontDelta: 0, wingmanFate: null, wingman2Fate: null, replacement: null, newAce: null, ended: null };
+    const delta = training ? quiet : applyCampaignOutcome(camp, {
       missionComplete: result.missionComplete === true,
       playerPlaneLost: !result.survived,
       wingmanName: mission.wingman?.name ?? null,
@@ -93,6 +108,19 @@ export class CareerUI {
     const lines: string[] = [];
     lines.push(result.missionComplete ? 'Mission accomplished.' :
       survived ? 'Mission failed.' : this.era === 'wwi' ? 'The patrol did not return.' : 'Aircraft lost, pilot with it.');
+
+    // Set pieces: the objective sheet, then what it paid.
+    if (result.objectives && mission.setPieceId) {
+      for (const o of result.objectives) {
+        const mark = o.status === 'done' ? '✔' : o.status === 'failed' ? '✘' : '–';
+        const tail = o.status === 'pending' ? (o.optional ? ' (bonus not earned)' : ' (not achieved)') : o.optional ? ' (bonus)' : '';
+        lines.push(`<span class="obj obj-${o.status}">${mark} ${o.label}${tail}</span>`);
+      }
+      const score = scoreSetPiece(d, p, mission.setPieceId, result.missionComplete === true, result.objectives);
+      if (score.firstCompletion) lines.push(`First time the family has flown this one through. +${FIRST_COMPLETION_LEGACY} legacy.`);
+      if (score.bonusesEarned) lines.push(`${score.bonusesEarned} bonus objective${score.bonusesEarned === 1 ? '' : 's'}: +${score.bonusesEarned * BONUS_OBJECTIVE_LEGACY} legacy.`);
+      if (training) lines.push('Training sortie: nothing was shot down and the front did not move.');
+    }
     if (result.kills > 0) lines.push(`${result.kills} ${result.kills === 1 ? 'victory' : 'victories'} confirmed.`);
     if (result.landed && result.missionComplete) {
       lines.push('Wheels down on the home strip, airframe intact. +5 legacy.');
@@ -115,7 +143,7 @@ export class CareerUI {
     }
     if (delta.newAce) lines.push(`Word from across the lines: a new champion rises — ${delta.newAce}.`);
     if (delta.replacement) lines.push(`A replacement pilot joined the squadron: ${delta.replacement}.`);
-    lines.push(`The front ${delta.frontDelta >= 0 ? 'moved our way' : 'slipped'} (${delta.frontDelta >= 0 ? '+' : ''}${delta.frontDelta}). ${warStatusLine(camp)}`);
+    if (!training) lines.push(`The front ${delta.frontDelta >= 0 ? 'moved our way' : 'slipped'} (${delta.frontDelta >= 0 ? '+' : ''}${delta.frontDelta}). ${warStatusLine(camp)}`);
     for (const m of cons.newMedals) lines.push(`Awarded the ${m.name}.`);
     if (cons.promotedTo) lines.push(`Promoted to ${cons.promotedTo}.`);
     if (cons.becameAce) lines.push(`${p.firstName} ${d.surname} is now an ACE.`);
@@ -136,7 +164,9 @@ export class CareerUI {
       title: mission.title,
       kills: result.kills,
       outcome: cons.kia ? 'kia' : result.missionComplete ? 'complete' : 'failed',
-      note: notes.length ? notes.join(' · ') : undefined
+      note: notes.length ? notes.join(' · ') : undefined,
+      missionType: mission.type,
+      enemyCount: mission.enemyCount
     });
 
     // War's end: banner + legacy bonus, and the theater resets fresh.
@@ -188,7 +218,7 @@ export class CareerUI {
       <h2 class="career-h">${d.surname.toUpperCase()} DYNASTY · ${this.era === 'wwi' ? '1917' : '2026'}</h2>
       ${warPanel}
       <div class="pilot-card">
-        <div class="pilot-name">${rankOf(p)} ${p.firstName} ${d.surname}</div>
+        <div class="pilot-name">${rankOf(p)} ${p.firstName} ${this.era === 'modern' && familyCallsign(d) ? `"${familyCallsign(d)}" ` : ''}${d.surname}</div>
         <div class="pilot-sub">${p.squadron} · ${formatDate(p.dateISO)} · Generation ${p.generation}</div>
         <div class="pilot-stats">
           <span><b>${p.victories}</b> victories${p.victories >= 5 ? ' — ACE' : ''}</span>
@@ -201,8 +231,10 @@ export class CareerUI {
       ${history}
       <div class="career-actions">
         <button data-act="fly" class="primary">FLY NEXT MISSION</button>
+        ${this.era === 'modern' ? '<button data-act="setpieces">SET PIECES</button>' : ''}
         <button data-act="shop">LEGACY · ${availableLegacy(d)} PTS</button>
         <button data-act="chronicle">CHRONICLE</button>
+        <button data-act="archive">ARCHIVE${founderOf(d) ? ` · ${archiveProgress(d).open}/${archiveProgress(d).total}` : ''}</button>
         <button data-act="backup">SAVE CODE</button>
         <button data-act="exit">MAIN MENU</button>
       </div>`;
@@ -396,29 +428,35 @@ export class CareerUI {
   private showShop(): void {
     const d = this.dynasty!;
     const avail = availableLegacy(d);
-    const rows = LEGACY_UNLOCKS.map(u => {
+    const row = (u: LegacyUnlock): string => {
       const owned = hasUnlock(d, u.id);
-      const affordable = avail >= u.cost;
+      const blocked = unlockBlocked(d, u);
       const eraTag = u.era === 'modern' ? '2026' : u.era === 'wwi' ? '1917' : '1917 + 2026';
       const action = owned
         ? '<span class="shop-owned">OWNED</span>'
-        : `<button data-buy="${u.id}" ${affordable ? '' : 'disabled'}>${u.cost} PTS</button>`;
+        : `<button data-buy="${u.id}" ${blocked ? `disabled title="${blocked}"` : ''}>${u.cost} PTS</button>`;
+      const why = !owned && blocked && u.needsFounder && !founderOf(d)
+        ? `<div class="shop-desc shop-blocked">${blocked}</div>` : '';
       return `
         <div class="shop-item ${owned ? 'owned' : ''}">
           <div class="shop-info">
             <div class="shop-name">${u.name} <small>· ${eraTag}</small></div>
             <div class="shop-desc">${u.desc}</div>
+            ${why}
           </div>
           <div class="shop-buy">${action}</div>
         </div>`;
-    }).join('');
+    };
 
     this.root.innerHTML = `
       <h2 class="career-h">THE FAMILY LEGACY</h2>
       <p class="career-sub">Every victory and every mission flown by the ${d.surname} line earns legacy.
         Spend it on advantages that pass down the generations — both wars, forever.</p>
       <div class="pilot-stats shop-balance"><span><b>${avail}</b> legacy available</span></div>
-      <div class="shop-list">${rows}</div>
+      <h3 class="shop-section">SQUADRON HERITAGE</h3>
+      <div class="shop-list">${HERITAGE_UNLOCKS.map(row).join('')}</div>
+      <h3 class="shop-section">AIRCRAFT &amp; ADVANTAGES</h3>
+      <div class="shop-list">${LEGACY_UNLOCKS.map(row).join('')}</div>
       <div class="career-actions"><button data-act="home">BACK</button></div>`;
 
     this.root.querySelectorAll<HTMLButtonElement>('button[data-buy]').forEach(btn => {
@@ -426,6 +464,124 @@ export class CareerUI {
         if (buyUnlock(d, btn.dataset.buy!)) this.showShop();
       });
     });
+    this.bind();
+  }
+
+  /**
+   * The Family Archive: the founder's letters, photographs and logbook,
+   * opened piece by piece by what the family does in the modern era.
+   */
+  private showArchive(openLetter: string | null = null): void {
+    const d = this.dynasty!;
+    const founder = founderOf(d);
+    if (!founder) {
+      this.root.innerHTML = `
+        <h2 class="career-h">THE ${d.surname.toUpperCase()} ARCHIVE</h2>
+        <p class="career-sub">The trunk in the attic is empty. This family has no Great War founder yet —
+          start the 1917 career, and whoever flies it will leave something behind for the ones who come after.</p>
+        <div class="career-actions"><button data-act="home">BACK</button></div>`;
+      this.bind();
+      return;
+    }
+
+    const state = archiveState(d);
+    const prog = archiveProgress(d);
+    const wings: 2 | 3 = founder.side === 'central' ? 3 : 2;
+    const sorties = founderSorties(d);
+    const sealed = (hint: string) => `<div class="archive-sealed">Sealed — opens at ${hint}.</div>`;
+
+    const letters = state.filter(e => e.item.kind === 'letter').map(e => {
+      if (e.item.kind !== 'letter') return '';
+      if (!e.unlocked) return `<div class="archive-card locked"><div class="archive-title">A folded letter</div>${sealed(e.hint)}</div>`;
+      const l = renderLetter(d, e.item)!;
+      const open = openLetter === e.item.id;
+      return `
+        <div class="archive-card letter ${open ? 'open' : ''}">
+          <button class="archive-title-btn" data-letter="${e.item.id}">${l.title}<small>${l.dateLine}</small></button>
+          ${open ? `<div class="letter-body">${l.body.split('\n\n').map(par => `<p>${par.replace(/\n/g, '<br>')}</p>`).join('')}</div>` : ''}
+        </div>`;
+    }).join('');
+
+    const photos = state.filter(e => e.item.kind === 'photo').map(e => {
+      if (e.item.kind !== 'photo') return '';
+      if (!e.unlocked) return `<div class="archive-card photo locked"><div class="photo-blank"></div>${sealed(e.hint)}</div>`;
+      return `
+        <div class="archive-card photo">
+          <canvas class="photo-print" width="360" height="240" data-scene="${e.item.scene}" data-id="${e.item.id}"></canvas>
+          <div class="archive-title">${e.item.title}</div>
+          <div class="photo-caption">${renderCaption(d, e.item)}</div>
+        </div>`;
+    }).join('');
+
+    const logbook = state.filter(e => e.item.kind === 'sortie').map(e => {
+      if (e.item.kind !== 'sortie') return '';
+      const sortie = sorties[e.item.slot];
+      if (!e.unlocked || !sortie) return `<div class="archive-card locked"><div class="archive-title">A page of the logbook</div>${sealed(e.hint)}</div>`;
+      const line = sortie.legend
+        ? 'No logbook page survives — flown as the family tells it.'
+        : `${sortie.kills} ${sortie.kills === 1 ? 'victory' : 'victories'} · ${sortie.outcome === 'complete' ? 'objective achieved' : 'objective not achieved'}${sortie.note ? ` · ${sortie.note}` : ''}`;
+      return `
+        <div class="archive-card sortie">
+          <div class="archive-title">${sortie.title}<small>${formatDate(sortie.dateISO)} · ${e.item.title}</small></div>
+          <div class="photo-caption">${line}</div>
+          <div class="shop-buy"><button data-refly="${e.item.slot}">RE-FLY THIS SORTIE</button></div>
+        </div>`;
+    }).join('');
+
+    this.root.innerHTML = `
+      <h2 class="career-h">THE ${d.surname.toUpperCase()} ARCHIVE</h2>
+      <div class="archive-head">
+        ${hasUnlock(d, 'nose-art') ? '<canvas class="archive-emblem" width="96" height="96"></canvas>' : ''}
+        <p class="career-sub">What ${rankOf(founder)} ${founder.firstName} ${d.surname} left behind — ${founder.victories}
+          ${founder.victories === 1 ? 'victory' : 'victories'} over the Western Front, ${founder.sorties} sorties${founder.status === 'kia' ? ', and he did not come home' : ''}.
+          The trunk opens as the family flies in 2026: <b>${prog.open}</b> of <b>${prog.total}</b> items found.</p>
+      </div>
+      <h3 class="shop-section">LETTERS</h3>
+      <div class="archive-list">${letters}</div>
+      <h3 class="shop-section">PHOTOGRAPHS</h3>
+      <div class="archive-grid">${photos}</div>
+      <h3 class="shop-section">THE LOGBOOK — FOUNDER'S SORTIES</h3>
+      <div class="archive-list">${logbook}</div>
+      <div class="career-actions"><button data-act="home">BACK</button></div>`;
+
+    this.root.querySelectorAll<HTMLCanvasElement>('canvas.photo-print').forEach(cv => {
+      drawPhoto(cv, cv.dataset.scene as Parameters<typeof drawPhoto>[1], wings,
+        sortieSeed({ title: d.surname + cv.dataset.id, dateISO: d.createdISO.slice(0, 4) }));
+    });
+    const emblem = this.root.querySelector('canvas.archive-emblem') as HTMLCanvasElement | null;
+    if (emblem) drawEmblem(emblem, d.surname, noseArtTallies(d), emblemColors(founder.side));
+    this.root.querySelectorAll<HTMLButtonElement>('button[data-letter]').forEach(btn => {
+      btn.addEventListener('click', () => this.showArchive(openLetter === btn.dataset.letter ? null : btn.dataset.letter!));
+    });
+    this.root.querySelectorAll<HTMLButtonElement>('button[data-refly]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const sortie = sorties[Number(btn.dataset.refly)];
+        if (!sortie) return;
+        this.pendingMission = buildReplayMission(d, founder, sortie);
+        this.renderBriefing();
+      });
+    });
+    this.bind();
+  }
+
+  /** After an archive replay: compare, and change nothing. */
+  private showReplayDebrief(mission: Mission, result: SessionResult): void {
+    const r = mission.replay!;
+    const lines: string[] = [];
+    lines.push(result.missionComplete ? 'You flew it through.' : result.survived ? 'It got away from you.' : 'You did not come back from this one.');
+    lines.push(`You: ${result.kills} ${result.kills === 1 ? 'victory' : 'victories'}${result.landed ? ', and a landing on the home field' : ''}.`);
+    lines.push(r.legend
+      ? `${r.pilotName}, ${formatDate(r.dateISO)}: the logbook is silent, and the family has never agreed on the number.`
+      : `${r.pilotName}, ${formatDate(r.dateISO)}: ${r.kills} ${r.kills === 1 ? 'victory' : 'victories'}, and he did it without knowing how it ended.`);
+    if (!result.survived) lines.push('He survived that day. It is only an archive; close the book and try again.');
+    lines.push('Nothing here was added to the record. It already happened.');
+    this.root.innerHTML = `
+      <h2 class="career-h">${mission.title}</h2>
+      <div class="debrief ${result.missionComplete ? 'ok' : ''}">${lines.map(l => `<p>${l}</p>`).join('')}</div>
+      <div class="career-actions">
+        <button data-act="archive" class="primary">BACK TO THE ARCHIVE</button>
+        <button data-act="home">CAREER</button>
+      </div>`;
     this.bind();
   }
 
@@ -475,6 +631,38 @@ export class CareerUI {
     this.bind();
   }
 
+  /** The hand-authored missions: fly any of them, any time, as a career sortie. */
+  private showSetPieces(): void {
+    const d = this.dynasty!;
+    const rows = SET_PIECES.filter(sp => !sp.requiresUnlock || hasUnlock(d, sp.requiresUnlock)).map(sp => `
+      <div class="shop-item ${setPieceDone(d, sp.id) ? 'owned' : ''}">
+        <div class="shop-info">
+          <div class="shop-name">${sp.title} <small>· ${sp.theater}, ${sp.conditions.time}</small></div>
+          <div class="shop-desc">${sp.tagline}</div>
+        </div>
+        <div class="shop-buy">
+          ${setPieceDone(d, sp.id) ? '<span class="shop-owned">FLOWN ✔</span>' : ''}
+          <button data-setpiece="${sp.id}">BRIEF</button>
+        </div>
+      </div>`).join('');
+    this.root.innerHTML = `
+      <h2 class="career-h">SET PIECES</h2>
+      <p class="career-sub">Scripted sorties with their own rules and objectives. Each counts as a career
+        mission — the first clean run of each is worth +${FIRST_COMPLETION_LEGACY} legacy, bonus objectives +${BONUS_OBJECTIVE_LEGACY} apiece.</p>
+      <div class="shop-list">${rows}</div>
+      <div class="career-actions"><button data-act="home">BACK</button></div>`;
+    this.root.querySelectorAll<HTMLButtonElement>('button[data-setpiece]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const sp = SET_PIECES.find(x => x.id === btn.dataset.setpiece);
+        const p = activePilot(d, this.era);
+        if (!sp || !p) return;
+        this.pendingMission = buildSetPiece(sp, p, d, getCampaign(this.era, p.side));
+        this.renderBriefing();
+      });
+    });
+    this.bind();
+  }
+
   private showBriefing(): void {
     const d = this.dynasty!;
     const p = activePilot(d, this.era)!;
@@ -491,16 +679,22 @@ export class CareerUI {
     const wingLine = wingNames
       ? `<p class="briefing-meta">On your wing: ${wingNames}.</p>`
       : '';
-    const mounts = availableMounts(p.side);
-    const current = selectedMount(p.side);
+    const fixedMount = mission.mountId ? aircraftById(mission.mountId) : null;
+    const mounts = fixedMount ? [fixedMount] : availableMounts(p.side);
+    const current = fixedMount ?? selectedMount(p.side);
     const mountRow = mounts.length > 1
       ? `<div class="mount-pick">${mounts.map(s =>
           `<button data-mount="${s.id}" class="${s.id === current.id ? 'active' : ''}">${s.name}</button>`).join('')}</div>`
+      : '';
+    const objectives = mission.script
+      ? `<ul class="objective-list">${mission.script.objectives.map(o =>
+          `<li class="${o.optional ? 'bonus' : ''}">${o.label}${o.optional ? ' <small>(bonus)</small>' : isConstraint(o) ? ' <small>(throughout)</small>' : ''}</li>`).join('')}</ul>`
       : '';
     this.root.innerHTML = `
       <h2 class="career-h">${mission.title}</h2>
       <div class="briefing">
         <p>${mission.briefing}</p>
+        ${objectives}
         ${wingLine}
         <p class="briefing-meta">${rankOf(p)} ${p.firstName} ${d.surname} · ${p.squadron} ·
           mount: ${current.name}</p>
@@ -508,7 +702,7 @@ export class CareerUI {
       ${mountRow}
       <div class="career-actions">
         <button data-act="takeoff" class="primary">TAKE OFF</button>
-        <button data-act="home">STAND DOWN</button>
+        <button data-act="${mission.replay ? 'archive' : 'home'}">${mission.replay ? 'CLOSE THE BOOK' : 'STAND DOWN'}</button>
       </div>`;
     this.root.querySelectorAll<HTMLButtonElement>('button[data-mount]').forEach(btn => {
       btn.addEventListener('click', () => {
@@ -529,9 +723,12 @@ export class CareerUI {
         else if (act === 'chronicle') this.showChronicle();
         else if (act === 'backup') this.showBackup();
         else if (act === 'fly') this.showBriefing();
+        else if (act === 'setpieces') this.showSetPieces();
+        else if (act === 'archive') this.showArchive();
         else if (act === 'takeoff' && this.pendingMission) {
           const p = activePilot(this.dynasty!, this.era)!;
-          this.opts.onFly(this.pendingMission, selectedMount(p.side));
+          const fixed = this.pendingMission.mountId ? aircraftById(this.pendingMission.mountId) : null;
+          this.opts.onFly(this.pendingMission, fixed ?? selectedMount(p.side));
         }
       });
     });

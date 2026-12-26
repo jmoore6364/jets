@@ -45,6 +45,10 @@ export interface ChronicleEntry {
   outcome: 'complete' | 'failed' | 'kia';
   /** The headline, if the sortie made one: an ace downed, a war won... */
   note?: string;
+  /** What kind of sortie it was — lets the family archive re-fly it. */
+  missionType?: string;
+  /** How many enemy aircraft were up that day. */
+  enemyCount?: number;
 }
 
 export interface Dynasty {
@@ -54,6 +58,8 @@ export interface Dynasty {
   unlocks: string[];
   chronicle?: ChronicleEntry[];
   warsWon?: number;
+  /** Set-piece missions the family has flown to completion (ids). */
+  setPiecesDone?: string[];
 }
 
 const CHRONICLE_CAP = 250;

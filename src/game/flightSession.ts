@@ -14,7 +14,10 @@ import {
 import { EffectsPool } from '../world/effects';
 import { createHud, type CockpitHud, type CombatInfo } from '../ui/hud';
 import { ProjectileSystem, type HitTarget, type GunSpec } from '../engine/combat/projectiles';
-import { MissileSystem, SAM, type MissileTargetView, type MissileSpec } from '../engine/combat/missiles';
+import { MissileSystem, SAM, type MissileTargetView, type MissileSpec, type MissileView } from '../engine/combat/missiles';
+import { radarSees } from '../engine/sensors/radar';
+import { radarFor, RADARS } from '../era/modern/radars';
+import { rwrPicture, rwrAlert, type RwrEmitter, type RwrContact, type RwrAlert } from '../engine/sensors/rwr';
 import { FlakSystem } from '../engine/combat/flak';
 import { WingTrails, trailActive } from '../world/trails';
 import { BombSystem, predictImpact } from '../engine/combat/bombs';
@@ -30,8 +33,13 @@ import { getHandling } from './handling';
 import { getSkirmishOptions } from './skirmish';
 import { difficultyParams } from './difficulty';
 import { loadDynasty } from '../career/dynasty';
-import { dynastyPerks, type DynastyPerks } from '../career/legacyShop';
+import { dynastyPerks, hasUnlock, familyCallsign, founderOf, noseArtTallies, type DynastyPerks } from '../career/legacyShop';
+import { drawEmblem, emblemColors } from '../ui/archiveCards';
 import type { Mission } from './mission';
+import {
+  ObjectiveTracker, type MissionScript, type AirSpawn, type ObjectiveWorld, type ObjectiveReport, type GroundKind
+} from './objectives';
+import { aircraftById } from '../era/registry';
 
 const PHYSICS_DT = 1 / 120;
 
@@ -44,6 +52,8 @@ const SPAWN_ALT = { wwi: 600, modern: 1500 };
 
 interface Pilot {
   wantsFire: boolean;
+  /** A missile the pilot has been warned about; AI pilots may defend. */
+  missileThreat?: THREE.Vector3 | null;
   update(dt: number, me: Combatant['model'], target: Combatant['model'] | null, aglM: number): void;
 }
 
@@ -61,6 +71,10 @@ export interface SessionResult {
   aceKilled: boolean;
   /** Player put it down gently on the home strip. */
   landed: boolean;
+  /** Set-piece missions: how each scripted objective ended. */
+  objectives?: ObjectiveReport[];
+  /** Flown under training rules: no victories, no losses, no war. */
+  training?: boolean;
 }
 
 const WWI_CENTRAL_IDS = ['fokker-dr1', 'fokker-d7', 'albatros'];
@@ -184,6 +198,21 @@ export class FlightSession {
   private aiMissileCooldown = new Map<Combatant, number>();
   private aiFlareCooldown = new Map<Combatant, number>();
   private missionState: 'none' | 'running' | 'complete' | 'failed' = 'none';
+  /** Heritage: the founder's name as the player's radio callsign (modern era). */
+  private callsign: string | null = null;
+
+  // Set-piece (scripted) missions
+  private script: MissionScript | null = null;
+  private tracker: ObjectiveTracker | null = null;
+  private groups = new Map<string, Combatant[]>();
+  private pendingSpawns: AirSpawn[] = [];
+  private missionTime = 0;
+  /** Training rules: aircraft whose kill has been called — out of the fight, unharmed. */
+  private calledOut = new Set<Combatant>();
+  private trainingDefeat = false;
+  /** Altimeter floor every pilot in the fight respects (training duels). */
+  private hardDeckAltM: number | null = null;
+  private gateRings: Array<{ id: string; rings: THREE.Mesh[] }> = [];
   private completeAnnounced = false;
 
   onExit: (() => void) | null = null;
@@ -237,9 +266,18 @@ export class FlightSession {
     this.buildAirfield(spec.era);
 
     this.player = this.addCombatant(spec, 0, getHandling() === 'arcade');
-    this.perks = dynastyPerks(loadDynasty());
+    const dynasty = loadDynasty();
+    this.perks = dynastyPerks(dynasty);
     this.player.applyPerks(this.perks);
-    if (mission) {
+    this.callsign = familyCallsign(dynasty);
+    if (hasUnlock(dynasty, 'nose-art') && founderOf(dynasty)) {
+      this.paintNoseArt(dynasty!.surname, noseArtTallies(dynasty), founderOf(dynasty)!.side);
+    }
+    const airStart = mission?.script?.rules.airStart;
+    if (mission && airStart) {
+      // Some set pieces begin at the merge, not on the ramp.
+      this.player.respawn(0, this.env.terrainHeight(0, 0) + airStart.aglM, 0, airStart.speedMs, -airStart.headingRad);
+    } else if (mission) {
       // A career sortie starts where sorties start: on the strip or the deck.
       this.startGroundRoll();
     } else {
@@ -291,6 +329,7 @@ export class FlightSession {
     enemy.maxHp = Math.max(2, Math.round(enemy.maxHp * d.hpMult));
     enemy.hp = enemy.maxHp;
     enemy.flares = d.flareCount;
+    enemy.chaff = Math.min(enemy.chaff, d.flareCount);
   }
 
   // ---------------- Mission setup ----------------
@@ -306,6 +345,11 @@ export class FlightSession {
     if (m.heritage && modern) {
       const fin = this.player.mesh.getObjectByName('fin') as THREE.Mesh | undefined;
       if (fin) (fin.material as THREE.MeshLambertMaterial).color.setHex(0xb02020);
+    }
+
+    if (m.script) {
+      this.setupScript(m.script);
+      return;
     }
 
     if (m.type === 'intercept') {
@@ -407,6 +451,206 @@ export class FlightSession {
       this.pilots.set(f, new RoutePilot(route, modern ? 0.8 : 0.7));
       this.escortee = f;
     }
+  }
+
+  // ---------------- Set-piece scripts ----------------
+
+  /** Place a scripted mission's cast and start tracking its objectives. */
+  private setupScript(script: MissionScript): void {
+    this.script = script;
+    this.tracker = new ObjectiveTracker(script.objectives);
+    for (const g of script.ground) this.addGroundTarget(g.kind, g.x, g.z);
+    for (const o of script.objectives) {
+      if (o.kind === 'hard-deck') this.hardDeckAltM = o.altM;
+      if (o.kind === 'gates') this.buildGateRings(o.id, o.gates, o.radiusM);
+    }
+    if (script.rules.gunsOnly) {
+      for (const c of this.combatants) this.stripStores(c);
+      this.selectedWeapon = 'gun';
+    }
+    for (const a of script.air) {
+      if (a.afterObjective) this.pendingSpawns.push(a);
+      else this.spawnGroup(a);
+    }
+  }
+
+  /** Guns-only rules: nothing on the rails, nothing on the racks. */
+  private stripStores(c: Combatant): void {
+    c.missileCap = 0; c.bvrCap = 0; c.bombCap = 0;
+    c.missiles = 0; c.bvrMissiles = 0; c.bombs = 0;
+  }
+
+  private spawnGroup(a: AirSpawn): void {
+    const spec = aircraftById(a.aircraft);
+    if (!spec) return;
+    const training = !!this.script?.rules.training;
+    const right = new THREE.Vector3(Math.cos(a.headingRad), 0, Math.sin(a.headingRad));
+    const list = this.groups.get(a.group) ?? [];
+    this.groups.set(a.group, list);
+    for (let i = 0; i < a.count; i++) {
+      const off = (i - (a.count - 1) / 2) * (a.spacingM ?? 300);
+      const x = a.at.x + right.x * off, z = a.at.z + right.z * off;
+      const c = this.addCombatant(spec, a.side);
+      // Scripts give compass headings (clockwise from north); spawn() takes a yaw about +Y.
+      c.respawn(x, this.env.terrainHeight(x, z) + a.aglM + i * 60, z, spec.cruiseSpeedMs, -a.headingRad);
+      const skill = a.skill ?? difficultyParams().skill + Math.random() * 0.1;
+      const b = a.behavior;
+      if (b.kind === 'strike') {
+        const dest = new THREE.Vector3(b.dest.x, this.env.terrainHeight(b.dest.x, b.dest.z) + 400, b.dest.z);
+        this.pilots.set(c, new StrikerPilot(dest, gunFor(spec), skill));
+        if (spec.id === 'backfire' || spec.id === 'gotha') this.raidBombers.add(c); // tail gunners
+      } else if (b.kind === 'route') {
+        const route = b.route.map(w => new THREE.Vector3(w.x, this.env.terrainHeight(w.x, w.z) + a.aglM, w.z));
+        this.pilots.set(c, new RoutePilot(route, 0.8));
+      } else {
+        this.pilots.set(c, new AiPilot(gunFor(spec), skill));
+      }
+      // The range instructor flies a stock jet; real enemies follow the difficulty setting.
+      if (a.side === 1 && !training) this.applyDifficulty(c);
+      if (this.script?.rules.gunsOnly) this.stripStores(c);
+      if (a.paint === 'aggressor') this.paintAggressor(c);
+      this.resetTrail(c);
+      list.push(c);
+    }
+  }
+
+  /** Heritage: the family emblem under the cockpit, both sides. */
+  private paintNoseArt(surname: string, tallies: number, founderSide: string): void {
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 128;
+    drawEmblem(canvas, surname, tallies, emblemColors(founderSide));
+    const tex = new THREE.CanvasTexture(canvas);
+    const modern = this.player.spec.era === 'modern';
+    const size = modern ? 0.95 : 0.62;
+    for (const side of [-1, 1]) {
+      const decal = new THREE.Mesh(
+        new THREE.PlaneGeometry(size, size),
+        new THREE.MeshBasicMaterial({ map: tex, transparent: true })
+      );
+      decal.position.set(side * (modern ? 0.66 : 0.49), modern ? 0.12 : 0.05, modern ? -2.7 : -1.5);
+      decal.rotation.y = side * Math.PI / 2;
+      decal.name = 'noseArt';
+      this.player.mesh.add(decal);
+    }
+  }
+
+  /** Aggressor squadron colours: desert tan with a dark fin. */
+  private paintAggressor(c: Combatant): void {
+    const tan = new THREE.Color(0x9a7b4f);
+    c.mesh.traverse(obj => {
+      const mat = (obj as THREE.Mesh).material as THREE.MeshLambertMaterial | undefined;
+      if (!mat?.color || obj.name === 'abFlame' || obj.name === 'muzzleFlash') return;
+      if (obj.name === 'fin') mat.color.setHex(0x4a3524);
+      else mat.color.lerp(tan, 0.7);
+    });
+  }
+
+  /** The course, drawn in the sky: one upright ring per gate. */
+  private buildGateRings(id: string, gates: Array<{ x: number; z: number }>, radiusM: number): void {
+    const rings: THREE.Mesh[] = [];
+    gates.forEach((g, i) => {
+      const prev = i === 0 ? { x: 0, z: 0 } : gates[i - 1];
+      const r = Math.min(radiusM * 0.45, 140);
+      const ring = new THREE.Mesh(
+        new THREE.TorusGeometry(r, 6, 6, 28),
+        new THREE.MeshBasicMaterial({ color: 0xffc040, transparent: true, opacity: 0.35, fog: false })
+      );
+      ring.position.set(g.x, this.env.terrainHeight(g.x, g.z) + r * 0.75 + 30, g.z);
+      ring.rotation.y = Math.atan2(g.x - prev.x, g.z - prev.z); // face down the course
+      // A thin beacon above the ring so the next gate can be found from far off.
+      const beam = new THREE.Mesh(
+        new THREE.CylinderGeometry(5, 5, 1400, 6),
+        new THREE.MeshBasicMaterial({ color: 0xffc040, transparent: true, opacity: 0.3, fog: false })
+      );
+      beam.position.y = r + 700;
+      beam.name = 'gateBeam';
+      ring.add(beam);
+      this.scene.add(ring);
+      rings.push(ring);
+    });
+    this.gateRings.push({ id, rings });
+  }
+
+  /** The world as the objective tracker sees it. */
+  private objectiveWorld(): ObjectiveWorld {
+    const p = this.player.model.position;
+    const inFight = (g: string) => (this.groups.get(g) ?? []).filter(c => c.alive && !this.calledOut.has(c));
+    return {
+      timeS: this.missionTime,
+      player: { x: p.x, z: p.z, altM: p.y, aglM: p.y - this.env.terrainHeight(p.x, p.z) },
+      airborne: this.playerDown === 'flying' && !this.groundRoll,
+      landed: this.playerDown === 'landed',
+      groundAlive: (k: GroundKind) => this.groundTargets.filter(g => g.kind === k && g.alive).length,
+      groundTotal: (k: GroundKind) => this.groundTargets.filter(g => g.kind === k).length,
+      airAlive: g => inFight(g).length,
+      airTotal: g => (this.groups.get(g) ?? []).length,
+      airPositions: g => inFight(g).map(c => ({ x: c.model.position.x, z: c.model.position.z }))
+    };
+  }
+
+  /** Scripted missions: objectives decide the outcome. */
+  private evaluateScript(): void {
+    const tracker = this.tracker!;
+    const events = tracker.update(this.objectiveWorld());
+    for (const ev of events) {
+      if (ev.status === 'done') this.toast(`✔ ${ev.label.toUpperCase()}`, 2600);
+      else if (ev.optional) this.toast(`BONUS LOST — ${ev.label}`, 2600);
+    }
+
+    // Scripted arrivals: groups waiting on an objective.
+    const due = this.pendingSpawns.filter(a => tracker.isDone(a.afterObjective!));
+    if (due.length) {
+      this.pendingSpawns = this.pendingSpawns.filter(a => !due.includes(a));
+      for (const a of due) this.spawnGroup(a);
+      if (due.some(a => a.side === 1)) this.radio('OVERLORD: heads up — bandits airborne, coming your way.');
+    }
+
+    // The course: next gate bright, flown gates gone.
+    for (const course of this.gateRings) {
+      const next = tracker.gateIndex(course.id);
+      course.rings.forEach((ring, i) => {
+        ring.visible = i >= next;
+        (ring.material as THREE.MeshBasicMaterial).opacity = i === next ? 0.95 : 0.3;
+        const beam = ring.getObjectByName('gateBeam');
+        if (beam) beam.visible = i === next;
+      });
+    }
+
+    if (this.missionState !== 'running') return;
+    if (tracker.state === 'complete' && !this.trainingDefeat) {
+      this.missionState = 'complete';
+      this.completeAnnounced = true;
+      this.hud.clearCrash();
+      this.hud.showCrash(this.playerDown === 'landed'
+        ? '✔ MISSION COMPLETE — press Esc'
+        : '✔ MISSION COMPLETE — land for the bonus, or press Esc');
+      this.audio?.sting('victory');
+    } else if (this.playerDown !== 'flying' || this.trainingDefeat) {
+      this.missionState = 'failed';
+    } else if (tracker.state === 'failed') {
+      this.missionState = 'failed';
+      const broke = events.find(e => e.status === 'failed' && !e.optional);
+      const why = broke?.id && this.script!.objectives.find(o => o.id === broke.id)?.kind === 'hard-deck'
+        ? 'KNOCK IT OFF — HARD DECK'
+        : `FAILED: ${(broke?.label ?? 'objective').toUpperCase()}`;
+      this.hud.showCrash(`✘ ${why} — press Esc`);
+    }
+  }
+
+  /** Training rules: the kill is called, nobody is hurt. */
+  private callKill(c: Combatant): void {
+    this.calledOut.add(c);
+    if (c === this.player) {
+      this.trainingDefeat = true;
+      this.hud.showCrash('✘ KNOCK IT OFF — he gunned you. Press Esc');
+      this.radio('Range: guns kill on the student. Knock it off, knock it off.');
+      this.audio?.sting('defeat');
+      return;
+    }
+    // He rocks his wings and heads for the barn.
+    this.pilots.set(c, new RoutePilot([new THREE.Vector3(0, c.model.position.y, -200)], 0.7));
+    this.toast('GUNS, GUNS, GUNS — KILL CALLED', 2800);
+    this.radio('Range: good kill, good kill. Knock it off — fight\'s over.');
   }
 
   /** Build and register a ground objective at (x, z), sitting on the terrain. */
@@ -724,6 +968,7 @@ export class FlightSession {
 
   /** A wingman on your wing, in every fight. Same mount as yours. */
   private spawnWingman(): void {
+    if (this.mission?.script?.rules.wingmen === false) return; // a single-ship show
     const spec = this.player.spec;
     if (!this.wingman) {
       this.wingman = this.addCombatant(spec, 0);
@@ -796,8 +1041,11 @@ export class FlightSession {
   }
 
   getResult(): SessionResult {
+    const training = !!this.script?.rules.training;
     return {
-      kills: this.kills,
+      objectives: this.tracker?.report(),
+      training,
+      kills: training ? 0 : this.kills,
       survived: this.playerDown === 'flying' || this.playerDown === 'landed',
       missionComplete: this.mission ? this.missionState === 'complete' : null,
       wingmanKills: this.wingmanKills,
@@ -897,6 +1145,7 @@ export class FlightSession {
       }
     }
 
+    this.missionTime += dt;
     this.updateFlak(dt);
     this.updateRadio(dt);
     const stateBefore = this.missionState;
@@ -965,6 +1214,7 @@ export class FlightSession {
           ? (this.lockedTarget ? 'lock' : 'seek')
           : 'off',
         inbound: !!this.missileSystem?.inboundFor(this.player.id),
+        rwr: this.rwrAudio(),
         combat: (() => {
           const near = this.pickTarget(this.player);
           if (!near || this.playerDown !== 'flying') return 0;
@@ -1118,8 +1368,8 @@ export class FlightSession {
 
     if (this.input.weaponToggleRequested) {
       this.input.weaponToggleRequested = false;
-      const order: Array<FlightSession['selectedWeapon']> = this.player.missileSpec
-        ? ['gun', 'msl', 'bvr', 'bomb']
+      const order: Array<FlightSession['selectedWeapon']> = this.script?.rules.gunsOnly ? ['gun']
+        : this.player.missileSpec ? ['gun', 'msl', 'bvr', 'bomb']
         : ['gun', 'bomb'];
       this.selectedWeapon = order[(order.indexOf(this.selectedWeapon) + 1) % order.length];
       this.lockedTarget = null;
@@ -1144,8 +1394,12 @@ export class FlightSession {
     }
 
     // Maintain / drop the lock (radar shots hold lock much farther out)
-    const lockRange = this.selectedWeapon === 'bvr' ? (this.player.bvrSpec?.lockRangeM ?? 16000) * 1.05 : 9000;
-    if (this.lockedTarget && (!this.lockedTarget.alive || !this.inSeekerEnvelope(this.lockedTarget, 1.0, lockRange))) {
+    // A radar lock lives inside the antenna gimbal: turn the target past it
+    // and the lock breaks — along with any missile still riding the radar.
+    const bvrSel = this.selectedWeapon === 'bvr';
+    const lockRange = bvrSel ? (this.player.bvrSpec?.lockRangeM ?? 16000) * 1.05 : 9000;
+    const lockCone = bvrSel ? (radarFor(this.player.spec.id)?.gimbalRad ?? 1.0) : 1.0;
+    if (this.lockedTarget && (!this.lockedTarget.alive || !this.inSeekerEnvelope(this.lockedTarget, lockCone, lockRange))) {
       this.lockedTarget = null;
     }
     // Missiles want a lock — grab one automatically when selected
@@ -1198,7 +1452,7 @@ export class FlightSession {
     let best: Combatant | null = null;
     let bestD = Infinity;
     for (const c of this.combatants) {
-      if (!c.alive || c.side === this.player.side) continue;
+      if (!c.alive || c.side === this.player.side || this.calledOut.has(c)) continue;
       if (!this.inSeekerEnvelope(c, Math.min(spec.seekerConeRad * 0.7, 0.5), spec.lockRangeM)) continue;
       const d = c.model.position.distanceToSquared(this.player.model.position);
       if (d < bestD) { bestD = d; best = c; }
@@ -1209,6 +1463,12 @@ export class FlightSession {
   /** Enemy jets shoot back and defend themselves. */
   private updateAiWeapons(dt: number): void {
     if (!this.missileSystem) return;
+    const inboundByTarget = new Map<number, MissileView[]>();
+    for (const v of this.missileSystem.views()) {
+      if (v.phase === 'lost' || v.phase === 'decoyed') continue;
+      const list = inboundByTarget.get(v.targetId);
+      if (list) list.push(v); else inboundByTarget.set(v.targetId, [v]);
+    }
     for (const c of this.combatants) {
       if (c === this.player || !c.alive || !c.missileSpec) continue;
 
@@ -1222,8 +1482,10 @@ export class FlightSession {
         const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(c.model.quaternion);
         const angle = Math.acos(THREE.MathUtils.clamp(to.normalize().dot(fwd), -1, 1));
         // Stealth: the Raptor's return shrinks everyone's engagement basket.
-        const stealth = target === this.player && this.player.spec.id === 'f22' ? 0.55 : 1;
-        const bvrShot = c.bvrSpec && c.bvrMissiles > 0 && dist > 4500 * stealth && dist < 9500 * stealth && angle < 0.25;
+        const stealth = this.signatureOf(target);
+        // A radar shot needs a radar lock — no lock, no launch.
+        const bvrShot = c.bvrSpec && c.bvrMissiles > 0 && dist > 4500 * stealth && dist < 9500 * stealth && angle < 0.25
+          && this.aiRadarLock(c) === target;
         const irShot = dist > 1200 && dist < 5500 && angle < 0.35 && c.missiles > 0;
         if (bvrShot || irShot) {
           const spec = bvrShot ? c.bvrSpec! : c.missileSpec;
@@ -1236,25 +1498,88 @@ export class FlightSession {
         }
       }
 
-      // Pop flares while a missile is inbound
-      // Defensive flares come in discrete bursts with a real cooldown — the
-      // AI can no longer spoof every missile with a continuous flare stream.
+      // Countermeasures in discrete bursts with a real cooldown, matched to
+      // the threat: chaff for a radar missile, flares for a heat seeker.
+      const inbound = inboundByTarget.get(c.id);
+      const radarInbound = !!inbound?.some(v => v.spec.seeker === 'radar');
+      const irInbound = !!inbound?.some(v => v.spec.seeker === 'ir');
       const fcd = (this.aiFlareCooldown.get(c) ?? 0) - dt;
       this.aiFlareCooldown.set(c, fcd);
-      if (fcd <= 0 && (c.flares > 0 || c.chaff > 0) && this.missileSystem.inboundFor(c.id)) {
+      if (fcd <= 0 && ((irInbound && c.flares > 0) || (radarInbound && c.chaff > 0))) {
         this.aiFlareCooldown.set(c, difficultyParams().flareBurstCooldown);
         for (let i = 0; i < 2; i++) {
-          if (c.flares > 0) {
+          if (irInbound && c.flares > 0) {
             c.flares--;
             this.missileSystem.dropFlare(c.id, c.model.position, c.model.velocity, 'flare');
           }
-          if (c.chaff > 0) {
+          if (radarInbound && c.chaff > 0) {
             c.chaff--;
             this.missileSystem.dropFlare(c.id, c.model.position, c.model.velocity, 'chaff');
           }
         }
       }
+
+      // What the pilot knows: his RWR sees a radar missile that is being
+      // illuminated or has gone active; a heat seeker he only sees up close.
+      const pilot = this.pilots.get(c);
+      if (pilot && 'missileThreat' in pilot) {
+        let threat: THREE.Vector3 | null = null;
+        let nearest = Infinity;
+        for (const v of inbound ?? []) {
+          const d = v.position.distanceTo(c.model.position);
+          const known = v.spec.seeker === 'radar'
+            ? (v.phase === 'illuminated' || v.phase === 'active') && d < 9000
+            : d < 2200;
+          if (known && d < nearest) { nearest = d; threat = v.position; }
+        }
+        pilot.missileThreat = threat;
+      }
     }
+  }
+
+  /**
+   * Is `ownerId`'s radar still on `targetId`? Semi-active missiles need this
+   * all the way in; active ones until their own seeker wakes up.
+   */
+  private radarSupport = (ownerId: number, targetId: number): boolean => {
+    const target = this.combatants.find(c => c.id === targetId);
+    if (!target?.alive) return false;
+    if (ownerId === this.player.id) {
+      return this.playerDown === 'flying' && this.lockedTarget === target && this.selectedWeapon === 'bvr';
+    }
+    const site = this.groundTargets.find(g => g.id === ownerId);
+    if (site) return this.samTracks(site, target);
+    const owner = this.combatants.find(c => c.id === ownerId);
+    if (!owner?.alive || !owner.bvrSpec) return false;
+    return this.aiRadarLock(owner) === target;
+  };
+
+  /** The aircraft an AI jet's radar is locked onto right now, if any. */
+  private aiRadarLock(c: Combatant): Combatant | null {
+    const radar = radarFor(c.spec.id);
+    if (!radar?.canLock || !c.bvrSpec || !c.alive) return null;
+    const target = this.pickTarget(c);
+    if (!target) return null;
+    const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(c.model.quaternion);
+    const range = c.bvrSpec.lockRangeM * this.signatureOf(target);
+    return radarSees(c.model.position, fwd, target.model.position, radar.gimbalRad, range) ? target : null;
+  }
+
+  /** Radar-return multiplier: the Raptor shrinks everyone's engagement basket. */
+  private signatureOf(c: Combatant): number {
+    return c.spec.id === 'f22' ? 0.55 : 1;
+  }
+
+  /** Can this SAM vehicle's radar track the aircraft right now? */
+  private samTracks(site: FlightSession['groundTargets'][number], target: Combatant): boolean {
+    if (site.kind !== 'sam' || !site.alive || !target.alive) return false;
+    // Terrain masking: under the radar floor there is nothing to track.
+    const floor = this.script?.rules.samFloorAglM;
+    if (floor !== undefined) {
+      const p = target.model.position;
+      if (p.y - this.env.terrainHeight(p.x, p.z) < floor) return false;
+    }
+    return site.pos.distanceTo(target.model.position) < SAM.lockRangeM * 1.15 * this.signatureOf(target);
   }
 
   private stepPhysics(dt: number): void {
@@ -1263,7 +1588,9 @@ export class FlightSession {
       const pilot = this.pilots.get(c);
       if (!pilot || !c.alive) continue;
       const pos = c.model.position;
-      const agl = pos.y - this.env.terrainHeight(pos.x, pos.z);
+      let agl = pos.y - this.env.terrainHeight(pos.x, pos.z);
+      // On the range the ground starts at the hard deck — for the AI too.
+      if (this.hardDeckAltM !== null) agl = Math.min(agl, pos.y - this.hardDeckAltM);
       pilot.update(dt, c.model, this.pickTarget(c)?.model ?? null, agl);
     }
 
@@ -1319,8 +1646,8 @@ export class FlightSession {
         const dish = site.mesh.getObjectByName('samDish');
         if (dish) dish.rotation.y += dt * 1.5;
         const dist = site.pos.distanceTo(this.player.model.position);
-        const samStealth = this.player.spec.id === 'f22' ? 0.55 : 1;
-        if (site.cooldown <= 0 && dist < SAM.lockRangeM * samStealth) {
+        const samStealth = this.signatureOf(this.player);
+        if (site.cooldown <= 0 && dist < SAM.lockRangeM * samStealth && this.samTracks(site, this.player)) {
           site.cooldown = 13 + Math.random() * 6;
           const up = this.player.model.position.clone().sub(site.pos).normalize().add(new THREE.Vector3(0, 0.6, 0)).normalize();
           this.missileSystem.launch(SAM, site.id, site.pos.clone().addScaledVector(up, 4), up, new THREE.Vector3(), this.player.id);
@@ -1334,7 +1661,7 @@ export class FlightSession {
       this.missileSystem.update(dt, views, this.env.terrainHeight, (targetId, damage, by) => {
         const victim = this.combatants.find(c => c.id === targetId);
         if (victim) this.onCombatantHit(victim, damage, by);
-      });
+      }, this.radarSupport);
     }
 
     // Projectiles vs airframes + balloon
@@ -1403,8 +1730,9 @@ export class FlightSession {
   private pickTarget(me: Combatant): Combatant | null {
     let best: Combatant | null = null;
     let bestD = Infinity;
+    if (this.calledOut.has(me)) return null;
     for (const c of this.combatants) {
-      if (c === me || !c.alive || c.side === me.side) continue;
+      if (c === me || !c.alive || c.side === me.side || this.calledOut.has(c)) continue;
       if (c === this.player && this.playerDown !== 'flying') continue;
       const d = me.model.position.distanceToSquared(c.model.position);
       if (d < bestD) { bestD = d; best = c; }
@@ -1413,6 +1741,11 @@ export class FlightSession {
   }
 
   private onCombatantHit(c: Combatant, damage: number, by: number): void {
+    if (this.calledOut.has(c)) return;
+    if (this.script?.rules.training && c.alive && c.hp - damage <= 0) {
+      this.callKill(c);
+      return;
+    }
     const wasAlive = c.alive;
     c.hit(damage, by);
     if (wasAlive && !c.alive) {
@@ -1524,6 +1857,10 @@ export class FlightSession {
   // ---------------- Mission logic ----------------
 
   private evaluateMission(): void {
+    if (this.tracker) {
+      this.evaluateScript();
+      return;
+    }
     if (!this.mission || this.missionState !== 'running') return;
     const m = this.mission;
 
@@ -1670,37 +2007,16 @@ export class FlightSession {
         missiles: this.selectedWeapon === 'bomb' ? this.player.bombs
           : this.selectedWeapon === 'bvr' ? this.player.bvrMissiles : this.player.missiles,
         flares: this.player.flares,
-        locked: !!this.lockedTarget
+        chaff: this.player.chaff,
+        locked: !!this.lockedTarget,
+        inFlight: this.ownRadarMissileStatus()
       };
       const inbound = this.missileSystem?.inboundFor(this.player.id);
       if (inbound) {
         const v = inbound.pos.clone().project(this.camera);
         info.threat = { dirX: v.x, dirY: v.y, behind: v.z >= 1 };
-      } else {
-        // RWR: spike when an enemy radar is on us (nose-on inside its range)
-        for (const c of this.combatants) {
-          if (!c.alive || c.side === this.player.side || !c.bvrSpec) continue;
-          const to = this.player.model.position.clone().sub(c.model.position);
-          const dist = to.length();
-          if (dist > 11000) continue;
-          const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(c.model.quaternion);
-          if (to.normalize().dot(fwd) > Math.cos(0.3)) {
-            const v = c.model.position.clone().project(this.camera);
-            info.rwr = { dirX: v.x, dirY: v.y, behind: v.z >= 1 };
-            break;
-          }
-        }
-        if (!info.rwr) {
-          for (const site of this.groundTargets) {
-            if (site.kind !== 'sam' || !site.alive) continue;
-            if (site.pos.distanceTo(this.player.model.position) < SAM.lockRangeM * 1.2) {
-              const v = site.pos.clone().project(this.camera);
-              info.rwr = { dirX: v.x, dirY: v.y, behind: v.z >= 1 };
-              break;
-            }
-          }
-        }
       }
+      info.rwr = this.rwrContacts();
     }
 
     // WWI carries bombs too — a minimal weapon readout when selected.
@@ -1729,8 +2045,20 @@ export class FlightSession {
       // Objective point: escort follows the two-seater, others the zone —
       // and once the mission is decided, the marker points home.
       const rtb = this.missionState === 'complete' || this.missionState === 'failed';
-      const ox = rtb ? 0 : m.type === 'escort' && this.escortee?.alive ? this.escortee.model.position.x : m.zone.x;
-      const oz = rtb ? -200 : m.type === 'escort' && this.escortee?.alive ? this.escortee.model.position.z : m.zone.z;
+      // Scripted missions: the tracker names the goal and where it is.
+      const world = this.tracker ? this.objectiveWorld() : null;
+      const goal = this.tracker?.current() ?? null;
+      const landGoal = goal?.kind === 'land';
+      let nav = !rtb && world ? this.tracker!.navPoint(world) : null;
+      if (!rtb && goal?.kind === 'destroy-ground') {
+        let best = Infinity;
+        for (const g of this.groundTargets) {
+          const d = Math.hypot(g.pos.x - p.x, g.pos.z - p.z);
+          if (g.alive && g.kind === goal.target && d < best) { best = d; nav = { x: g.pos.x, z: g.pos.z }; }
+        }
+      }
+      const ox = rtb || landGoal ? 0 : nav ? nav.x : m.type === 'escort' && this.escortee?.alive ? this.escortee.model.position.x : m.zone.x;
+      const oz = rtb || landGoal ? -200 : nav ? nav.z : m.type === 'escort' && this.escortee?.alive ? this.escortee.model.position.z : m.zone.z;
       const bearing = Math.atan2(ox - p.x, -(oz - p.z));
       const dist = Math.hypot(ox - p.x, oz - p.z);
       const hostiles = this.combatants.filter(c => c.side === 1 && c.alive).length;
@@ -1739,6 +2067,7 @@ export class FlightSession {
       const label =
         this.missionState === 'complete' ? `Mission complete — RTB ${home}` :
         this.missionState === 'failed' ? `Mission failed — RTB ${home}` :
+        world ? (this.tracker!.warnings(world)[0] ? `⚠ ${this.tracker!.warnings(world)[0]}` : this.tracker!.currentText(world) ?? '') :
         m.type === 'patrol' ? `${modern ? 'CAP' : 'Patrol'}: clear the sector (${hostiles} hostile)` :
         m.type === 'balloon' ? 'Destroy the observation balloon' :
         m.type === 'strike' ? `Strike: destroy the bunker${this.groundTargets.some(g => g.kind === 'sam' && g.alive) ? ' (SAM active)' : ''}` :
@@ -1777,6 +2106,75 @@ export class FlightSession {
       }
     }
     return info;
+  }
+
+  private rwrHeard = new Set<number>();
+
+  /** Warning tone for the worst thing on the scope, plus a blip per new emitter. */
+  private rwrAudio(): RwrAlert {
+    const contacts = this.rwrContacts();
+    const ids = new Set(contacts.map(c => c.id));
+    for (const id of ids) {
+      if (!this.rwrHeard.has(id)) this.audio?.rwrNewContact();
+    }
+    this.rwrHeard = ids;
+    return rwrAlert(contacts);
+  }
+
+  /** Everything radiating at the player right now, classified for the RWR. */
+  private rwrContacts(): RwrContact[] {
+    if (!this.missileSystem || this.playerDown !== 'flying') return [];
+    const me = this.player;
+    const views = this.missileSystem.views().filter(v => v.targetId === me.id);
+    const guiding = (ownerId: number) => views.some(v => v.ownerId === ownerId && v.phase === 'illuminated');
+    const emitters: RwrEmitter[] = [];
+    for (const c of this.combatants) {
+      if (!c.alive || c.side === me.side) continue;
+      const radar = radarFor(c.spec.id);
+      if (!radar) continue;
+      emitters.push({
+        id: c.id, symbol: radar.rwrSymbol, kind: 'air',
+        position: c.model.position,
+        forward: new THREE.Vector3(0, 0, -1).applyQuaternion(c.model.quaternion),
+        gimbalRad: radar.gimbalRad,
+        // The RWR hears a radar whether or not that radar can see us; a lock
+        // only matters (and only sounds) while he has a radar missile to send.
+        searchRangeM: radar.searchRangeM,
+        lockedOnMe: (c.bvrMissiles > 0 || guiding(c.id)) && this.aiRadarLock(c) === me,
+        guidingAtMe: guiding(c.id)
+      });
+    }
+    for (const site of this.groundTargets) {
+      if (site.kind !== 'sam' || !site.alive) continue;
+      emitters.push({
+        id: site.id, symbol: RADARS.sa8.rwrSymbol, kind: 'ground',
+        position: site.pos, forward: null, gimbalRad: Math.PI,
+        searchRangeM: RADARS.sa8.searchRangeM,
+        lockedOnMe: this.samTracks(site, me),
+        guidingAtMe: guiding(site.id)
+      });
+    }
+    views.forEach((v, i) => {
+      if (v.phase !== 'active') return;
+      emitters.push({
+        id: 5000 + i, symbol: 'M', kind: 'missile', position: v.position, forward: null,
+        gimbalRad: Math.PI, searchRangeM: (v.spec.pitbullRangeM ?? 4000) * 1.5,
+        lockedOnMe: true, guidingAtMe: true
+      });
+    });
+    return rwrPicture({ position: me.model.position, headingRad: me.model.sample.headingRad }, emitters);
+  }
+
+  /** What the player's newest radar missile in flight is doing, for the HUD. */
+  private ownRadarMissileStatus(): string | undefined {
+    const mine = this.missileSystem?.views().filter(v => v.ownerId === this.player.id && v.spec.seeker === 'radar');
+    const v = mine?.[mine.length - 1];
+    if (!v) return undefined;
+    const word = {
+      heat: '', illuminated: 'HOLD LOCK', datalink: 'DATALINK', inertial: 'NO LINK',
+      active: 'PITBULL', decoyed: 'TRASHED', lost: 'TRASHED'
+    }[v.phase];
+    return `${v.spec.name} ${word}`;
   }
 
   /** A line of chatter: stacked, era-styled, self-fading. */
@@ -1836,7 +2234,8 @@ export class FlightSession {
     const inbound = !!this.missileSystem?.inboundFor(this.player.id);
     if (inbound && !this.prevInbound) {
       const who = this.wingman?.alive ? this.mission?.wingman?.name : null;
-      this.radio(who ? `${who}: BREAK — missile inbound!` : 'RWR: MISSILE — defend!');
+      const you = this.callsign ? `${this.callsign}, ` : '';
+      this.radio(who ? `${who}: ${you}BREAK — missile inbound!` : 'RWR: MISSILE — defend!');
     }
     this.prevInbound = inbound;
 
@@ -1854,7 +2253,7 @@ export class FlightSession {
           const high = nearest.model.position.y > p.y + 150 ? ', above you' : nearest.model.position.y < p.y - 150 ? ', below' : '';
           this.radio(`Flight: enemy machines about, ${this.clockOf(nearest)}${high}.`);
         } else {
-          this.radio(`OVERLORD: bandits bearing ${brg}, ${(distKm * 0.539957).toFixed(0)} miles.`);
+          this.radio(`OVERLORD: ${this.callsign ? `${this.callsign}, ` : ''}bandits bearing ${brg}, ${(distKm * 0.539957).toFixed(0)} miles.`);
         }
       }
     }

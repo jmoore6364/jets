@@ -22,6 +22,8 @@ interface AudioState {
   gunRateHz: number;
   growl: 'off' | 'seek' | 'lock';
   inbound: boolean;
+  /** RWR tone: nothing, a locked radar (slow low pulse), or a guided launch (fast high warble). */
+  rwr?: 'none' | 'search' | 'lock' | 'launch';
   /** Combat proximity 0..1 — drives the score's tension layer. */
   combat: number;
 }
@@ -45,6 +47,9 @@ export class AudioEngine {
   private growlLfo: OscillatorNode | null = null;
   private growlGain: GainNode | null = null;
   private warnGain: GainNode | null = null;
+  private rwrOsc: OscillatorNode | null = null;
+  private rwrGate: OscillatorNode | null = null;
+  private rwrGain: GainNode | null = null;
   private gunTimer = 0;
   // score
   private padOscs: OscillatorNode[] = [];
@@ -177,6 +182,17 @@ export class AudioEngine {
     gateGain.connect(beepLevel.gain);
     warnOsc.connect(beepLevel).connect(this.warnGain).connect(this.master!);
     warnOsc.start(); gate.start();
+
+    // RWR tone: one gated oscillator, retuned per alert state so lock and
+    // launch can never be mistaken for each other (or for the missile beeper).
+    this.rwrOsc = ctx.createOscillator(); this.rwrOsc.type = 'triangle'; this.rwrOsc.frequency.value = 520;
+    this.rwrGate = ctx.createOscillator(); this.rwrGate.type = 'square'; this.rwrGate.frequency.value = 2.2;
+    const rwrGateGain = ctx.createGain(); rwrGateGain.gain.value = 0.5;
+    const rwrLevel = ctx.createGain(); rwrLevel.gain.value = 0;
+    this.rwrGate.connect(rwrGateGain).connect(rwrLevel.gain);
+    this.rwrGain = ctx.createGain(); this.rwrGain.gain.value = 0;
+    this.rwrOsc.connect(rwrLevel).connect(this.rwrGain).connect(this.master!);
+    this.rwrOsc.start(); this.rwrGate.start();
   }
 
   toggleMute(): void {
@@ -216,6 +232,21 @@ export class AudioEngine {
     }
 
     ramp(this.warnGain!.gain, s.inbound ? 0.06 : 0);
+
+    // RWR: lock = slow low pulse, launch = fast high warble. Search is silent
+    // apart from the new-contact blip.
+    const rwr = s.rwr ?? 'none';
+    if (rwr === 'lock') {
+      ramp(this.rwrOsc!.frequency, 520);
+      ramp(this.rwrGate!.frequency, 2.2);
+      ramp(this.rwrGain!.gain, 0.05);
+    } else if (rwr === 'launch') {
+      ramp(this.rwrOsc!.frequency, 2100);
+      ramp(this.rwrGate!.frequency, 13);
+      ramp(this.rwrGain!.gain, 0.06);
+    } else {
+      ramp(this.rwrGain!.gain, 0);
+    }
 
     // Score: chords step slowly; combat proximity swells the pulse.
     this.chordTimer -= dt;
@@ -293,6 +324,22 @@ export class AudioEngine {
     src.connect(f).connect(g).connect(this.master!);
     src.start(t, Math.random());
     src.stop(t + 1.2);
+  }
+
+  /** RWR: a new emitter came up on the scope — one short, soft blip. */
+  rwrNewContact(): void {
+    if (!this.ctx) return;
+    const ctx = this.ctx;
+    const t = ctx.currentTime;
+    const o = ctx.createOscillator();
+    o.type = 'sine';
+    o.frequency.value = 880;
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.05, t);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 0.12);
+    o.connect(g).connect(this.master!);
+    o.start(t);
+    o.stop(t + 0.14);
   }
 
   /** Radio squelch: the click-hiss before a transmission. */

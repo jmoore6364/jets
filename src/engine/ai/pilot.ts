@@ -29,6 +29,22 @@ export function steerToward(me: FlightBody, point: THREE.Vector3, gain = 1): voi
   c.yaw = THREE.MathUtils.clamp(dirB.x * 0.6, -0.4, 0.4);
 }
 
+const _los = new THREE.Vector3();
+const _perp = new THREE.Vector3();
+
+/**
+ * A point to fly at that puts `threat` ninety degrees off the nose, level
+ * with the horizon, on whichever side needs the smaller turn.
+ */
+export function beamPoint(me: FlightBody, threat: THREE.Vector3, out = new THREE.Vector3()): THREE.Vector3 {
+  _los.copy(me.position).sub(threat).setY(0);
+  if (_los.lengthSq() < 1) _los.set(0, 0, 1);
+  _los.normalize();
+  _perp.set(-_los.z, 0, _los.x); // horizontal, perpendicular to the line of sight
+  if (_perp.dot(me.velocity) < 0) _perp.negate();
+  return out.copy(me.position).addScaledVector(_perp, 2500);
+}
+
 /**
  * Flies a fixed route at cruise power — the reconnaissance two-seater
  * placidly holding course while the war happens around it.
@@ -84,6 +100,9 @@ export class StrikerPilot {
     this.ai = new AiPilot(gun, skill);
   }
 
+  /** Bombers press on regardless — a missile warning changes nothing. */
+  set missileThreat(_p: THREE.Vector3 | null) { void _p; }
+
   update(dt: number, me: FlightBody, target: FlightBody | null, aglM: number): void {
     const engaged = target && me.position.distanceTo(target.position) < 3200;
     if (engaged) {
@@ -125,7 +144,15 @@ export class WingmanPilot {
     this.ai = new AiPilot(gun, skill);
   }
 
+  set missileThreat(p: THREE.Vector3 | null) { this.ai.missileThreat = p; }
+
   update(dt: number, me: FlightBody, target: FlightBody | null, aglM: number): void {
+    if (this.ai.missileThreat) {
+      // Defending comes before formation keeping.
+      this.ai.update(dt, me, target, aglM);
+      this.wantsFire = false;
+      return;
+    }
     const nearLeader = target
       ? target.position.distanceTo(this.leader.position) < (this.mode === 'cover' ? 3500 : 99999)
       : false;
@@ -174,6 +201,13 @@ export class AiPilot {
   /** Rookies can't fly the airframe to its limits: max pull scales with skill. */
   private maxPull: number;
 
+  /**
+   * A missile this pilot knows about (RWR launch warning, or a smoke trail
+   * close enough to see). Set by the session each step; null = none.
+   * Trained pilots answer it by putting the missile on the beam.
+   */
+  missileThreat: THREE.Vector3 | null = null;
+
   constructor(private gun: GunSpec, private skill = 0.7) {
     this.maxPull = 0.55 + 0.45 * this.skill;
   }
@@ -193,6 +227,16 @@ export class AiPilot {
       c.yaw = 0;
       c.throttle = 1;
       c.afterburner = true;
+      return;
+    }
+
+    // --- Missile defense: turn to put it on the beam and run the notch ---
+    if (this.missileThreat && this.skill >= 0.5) {
+      steerToward(me, beamPoint(me, this.missileThreat), 1);
+      c.pitch = THREE.MathUtils.clamp(c.pitch, -this.maxPull, this.maxPull);
+      c.throttle = 1;
+      c.afterburner = true;
+      c.brake = false;
       return;
     }
 
