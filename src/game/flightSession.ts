@@ -1061,6 +1061,7 @@ export class FlightSession {
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.hud.resize();
+    this.drawHud(); // resizing clears the canvas, and a paused session draws no frames
   }
 
   // ---------------- Frame update ----------------
@@ -1224,11 +1225,15 @@ export class FlightSession {
       });
     }
 
+    this.drawHud();
+    this.renderer.render(this.scene, this.camera);
+    return true;
+  }
+
+  private drawHud(): void {
     const p = this.player.model.position;
     const agl = p.y - this.env.terrainHeight(p.x, p.z);
     this.hud.update(agl, this.cameraMode === 'cockpit', this.combatInfo());
-    this.renderer.render(this.scene, this.camera);
-    return true;
   }
 
   // ---------------- Toasts ----------------
@@ -2335,6 +2340,7 @@ export class FlightSession {
     this.missileSystem?.dispose();
     this.bombSystem.dispose();
     this.radioBox?.remove();
+    this.toastEl?.remove();
     for (const tr of this.trails.values()) tr.dispose();
     this.projectiles.dispose();
     this.effects.dispose();

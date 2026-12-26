@@ -12,12 +12,14 @@
  * the stick, other thumb firing and working the throttle at the same time.
  */
 import type { InputManager } from '../engine/input';
+import { uiScale } from '../engine/uiScale';
 
 export function isTouchDevice(): boolean {
   return typeof window !== 'undefined' &&
     (navigator.maxTouchPoints > 0 || 'ontouchstart' in window);
 }
 
+/** Pixel sizes at UI scale 1; the stylesheet scales the widgets the same way. */
 const STICK_RADIUS = 56;
 /** Keep the stick anchor far enough from the bezel that a full pull always fits. */
 const EDGE_MARGIN = 84;
@@ -105,8 +107,9 @@ export class TouchControls {
       // Anchor clamped away from the bezel: a thumb landing in the bottom
       // corner still has full pull travel (landing low = immediate pull,
       // which is exactly what a low thumb-slam should mean).
-      this.anchor.x = Math.min(e.clientX, window.innerWidth - EDGE_MARGIN);
-      this.anchor.y = Math.max(Math.min(e.clientY, window.innerHeight - EDGE_MARGIN), EDGE_MARGIN * 0.7);
+      const margin = EDGE_MARGIN * uiScale();
+      this.anchor.x = Math.min(e.clientX, window.innerWidth - margin);
+      this.anchor.y = Math.max(Math.min(e.clientY, window.innerHeight - margin), margin * 0.7);
       this.stick.active = true;
       this.base.style.display = this.knob.style.display = 'block';
       this.applyStick(e.clientX, e.clientY);
@@ -129,26 +132,28 @@ export class TouchControls {
   /** Follow-stick: past full deflection the base trails the thumb, so
    *  reversals respond instantly and travel is never used up. */
   private applyStick(fx: number, fy: number): void {
+    const radius = STICK_RADIUS * uiScale();
     let dx = fx - this.anchor.x;
     let dy = fy - this.anchor.y;
     const len = Math.hypot(dx, dy);
-    if (len > STICK_RADIUS) {
-      const excess = len - STICK_RADIUS;
+    if (len > radius) {
+      const excess = len - radius;
       this.anchor.x += (dx / len) * excess;
       this.anchor.y += (dy / len) * excess;
       dx = fx - this.anchor.x;
       dy = fy - this.anchor.y;
     }
-    this.stick.x = Math.max(-1, Math.min(1, dx / STICK_RADIUS));
-    this.stick.y = Math.max(-1, Math.min(1, dy / STICK_RADIUS));
+    this.stick.x = Math.max(-1, Math.min(1, dx / radius));
+    this.stick.y = Math.max(-1, Math.min(1, dy / radius));
     this.placeStickVisuals(this.anchor.x + dx, this.anchor.y + dy);
   }
 
   private placeStickVisuals(knobX: number, knobY: number): void {
-    this.base.style.left = `${this.anchor.x - 60}px`;
-    this.base.style.top = `${this.anchor.y - 60}px`;
-    this.knob.style.left = `${knobX - 26}px`;
-    this.knob.style.top = `${knobY - 26}px`;
+    const k = uiScale();
+    this.base.style.left = `${this.anchor.x - 60 * k}px`;
+    this.base.style.top = `${this.anchor.y - 60 * k}px`;
+    this.knob.style.left = `${knobX - 26 * k}px`;
+    this.knob.style.top = `${knobY - 26 * k}px`;
   }
 
   private bindThrottle(track: HTMLElement): void {
